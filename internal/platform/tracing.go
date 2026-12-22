@@ -2,26 +2,30 @@ package platform
 
 import (
 	"context"
-	"net/http"
+	"fmt"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/sdk/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
-	"go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
-func InitTracing(ctx context.Context, cfg TelemetryConfig) (*trace.TracerProvider, *metric.MeterProvider, error) {
-	var tracerProvider *trace.TracerProvider
-	var meterProvider *metric.MeterProvider
+type Telemetry struct {
+	TracerProvider *sdktrace.TracerProvider
+	MeterProvider  *sdkmetric.MeterProvider
+	Tracer         trace.Tracer
+	Meter          metric.Meter
+}
 
+func NewTelemetry(ctx context.Context, cfg TelemetryConfig) (*Telemetry, error) {
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
 			semconv.ServiceName(cfg.ServiceName),
@@ -29,96 +33,106 @@ func InitTracing(ctx context.Context, cfg TelemetryConfig) (*trace.TracerProvide
 		),
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("create resource: %w", err)
 	}
 
-	// Initialize tracing
+	var tracerProvider *sdktrace.TracerProvider
 	if cfg.TracingEnabled && cfg.OTLPEndpoint != "" {
 		traceExporter, err := otlptracegrpc.New(ctx,
 			otlptracegrpc.WithEndpoint(cfg.OTLPEndpoint),
 			otlptracegrpc.WithInsecure(),
 		)
 		if err != nil {
-			return nil, nil, err
+			return nil, fmt.Errorf("create trace exporter: %w", err)
 		}
 
-		tracerProvider = trace.NewTracerProvider(
-			trace.WithBatcher(traceExporter),
-			trace.WithResource(res),
-			trace.WithSampler(trace.ParentBased(trace.TraceIDRatioBased(cfg.SampleRate))),
+		tracerProvider = sdktrace.NewTracerProvider(
+			sdktrace.WithBatcher(traceExporter),
+			sdktrace.WithResource(res),
+			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRate))),
+		)
+		otel.SetTracerProvider(tracerProvider)
+	} else {
+		tracerProvider = sdktrace.NewTracerProvider(
+			sdktrace.WithResource(res),
 		)
 		otel.SetTracerProvider(tracerProvider)
 	}
 
-	// Initialize metrics
+	var meterProvider *sdkmetric.MeterProvider
 	if cfg.MetricsEnabled {
-		var readers []metric.Reader
-
+		var reader sdkmetric.Reader
 		if cfg.OTLPEndpoint != "" {
 			metricExporter, err := otlpmetricgrpc.New(ctx,
 				otlpmetricgrpc.WithEndpoint(cfg.OTLPEndpoint),
 				otlpmetricgrpc.WithInsecure(),
 			)
 			if err != nil {
-				return nil, nil, err
+				return nil, fmt.Errorf("create metric exporter: %w", err)
 			}
-			readers = append(readers, metric.NewPeriodicReader(metricExporter))
+			reader = sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(30*1000*1000*1000))
+		} else {
+			promExporter, err := prometheus.New()
+			if err != nil {
+				return nil, fmt.Errorf("create prometheus exporter: %w", err)
+			}
+			reader = promExporter
 		}
 
-		// Prometheus exporter for local scraping
-		promExporter, err := prometheus.New()
-		if err != nil {
-			return nil, nil, err
-		}
-		readers = append(readers, promExporter)
-
-		meterProvider = metric.NewMeterProvider(
-			metric.WithResource(res),
-			metric.WithReaders(readers...),
+		meterProvider = sdkmetric.NewMeterProvider(
+			sdkmetric.WithReader(reader),
+			sdkmetric.WithResource(res),
 		)
 		otel.SetMeterProvider(meterProvider)
 	}
 
-	// Set global propagator
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{},
 		propagation.Baggage{},
 	))
 
-	return tracerProvider, meterProvider, nil
+	t := &Telemetry{
+		TracerProvider: tracerProvider,
+		MeterProvider:  meterProvider,
+		Tracer:         otel.Tracer(cfg.ServiceName),
+		Meter:          otel.Meter(cfg.ServiceName),
+	}
+
+	return t, nil
 }
 
-func StartSpan(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
-	return otel.Tracer("stacktrace").Start(ctx, name, opts...)
+func (t *Telemetry) Shutdown(ctx context.Context) error {
+	var errs []error
+	if t.TracerProvider != nil {
+		if err := t.TracerProvider.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if t.MeterProvider != nil {
+		if err := t.MeterProvider.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("shutdown telemetry: %v", errs)
+	}
+	return nil
 }
 
-func RecordMetric(ctx context.Context, name string, value float64, attrs ...attribute.KeyValue) {
-	meter := otel.Meter("stacktrace")
-	counter, _ := meter.Float64Counter(name)
-	counter.Add(ctx, value, metric.WithAttributes(attrs...))
+func (t *Telemetry) StartSpan(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return t.Tracer.Start(ctx, name, opts...)
 }
 
-func RecordHistogram(ctx context.Context, name string, value float64, attrs ...attribute.KeyValue) {
-	meter := otel.Meter("stacktrace")
-	histogram, _ := meter.Float64Histogram(name)
-	histogram.Record(ctx, value, metric.WithAttributes(attrs...))
+func (t *Telemetry) RecordError(ctx context.Context, err error, attrs ...attribute.KeyValue) {
+	span := trace.SpanFromContext(ctx)
+	if span.SpanContext().IsValid() {
+		span.RecordError(err, trace.WithAttributes(attrs...))
+	}
 }
 
-// HTTPMiddleware adds tracing to HTTP requests
-func TracingMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		ctx, span := StartSpan(ctx, r.Method+" "+r.URL.Path,
-			trace.WithAttributes(
-				semconv.HTTPMethod(r.Method),
-				semconv.HTTPTarget(r.URL.Path),
-			),
-		)
-		defer span.End()
-
-		// Inject trace context into response headers
-		otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(w.Header()))
-
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+func (t *Telemetry) AddAttributes(ctx context.Context, attrs ...attribute.KeyValue) {
+	span := trace.SpanFromContext(ctx)
+	if span.SpanContext().IsValid() {
+		span.SetAttributes(attrs...)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -23,7 +24,7 @@ func NewDB(ctx context.Context, cfg DatabaseConfig) (*DB, error) {
 	poolConfig.MaxConnLifetime = cfg.MaxConnLifetime
 	poolConfig.MaxConnIdleTime = cfg.MaxConnIdleTime
 
-	poolConfig.BeforeAcquire = func(ctx context.Context, c *pgxpool.Conn) bool {
+	poolConfig.BeforeAcquire = func(ctx context.Context, c *pgx.Conn) bool {
 		return c.Ping(ctx) == nil
 	}
 
@@ -50,6 +51,6 @@ func (db *DB) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return db.Pool.Acquire(ctx)
 }
 
-func (db *DB) BeginTx(ctx context.Context) (pgxpool.Tx, error) {
+func (db *DB) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	return db.Pool.Begin(ctx)
 }

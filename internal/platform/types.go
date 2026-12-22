@@ -2,12 +2,12 @@ package platform
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -32,7 +32,7 @@ func (nt *NullTime) Scan(value interface{}) error {
 		}
 		nt.Time, nt.Valid = t, true
 	default:
-		return sql.ErrScan
+		return fmt.Errorf("cannot scan %T into NullTime", value)
 	}
 	return nil
 }
@@ -81,7 +81,7 @@ func (ns *NullString) Scan(value interface{}) error {
 	case []byte:
 		ns.String, ns.Valid = string(v), true
 	default:
-		return sql.ErrScan
+		return fmt.Errorf("cannot scan %T into NullString", value)
 	}
 	return nil
 }
@@ -140,7 +140,7 @@ func (nu *NullUUID) Scan(value interface{}) error {
 		}
 		nu.UUID, nu.Valid = id, true
 	default:
-		return sql.ErrScan
+		return fmt.Errorf("cannot scan %T into NullUUID", value)
 	}
 	return nil
 }
@@ -186,7 +186,7 @@ func (j JSONB) Scan(value interface{}) error {
 	case string:
 		return json.Unmarshal([]byte(v), &j)
 	default:
-		return sql.ErrScan
+		return fmt.Errorf("cannot scan %T into JSONB", value)
 	}
 }
 
@@ -253,7 +253,7 @@ func NewTxManager(pool *pgxpool.Pool) *TxManager {
 	return &TxManager{pool: pool}
 }
 
-func (tm *TxManager) RunInTx(ctx context.Context, fn func(tx pgxpool.Tx) error) error {
+func (tm *TxManager) RunInTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 	tx, err := tm.pool.Begin(ctx)
 	if err != nil {
 		return err
