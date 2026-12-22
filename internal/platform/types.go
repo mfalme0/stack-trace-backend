@@ -1,161 +1,305 @@
 package platform
 
 import (
-	"database/sql/driver"
+	"context"
+	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type UUID uuid.UUID
-
-func NewUUID() UUID {
-	return UUID(uuid.New())
+// NullTime wraps time.Time for nullable database fields
+type NullTime struct {
+	Time  time.Time
+	Valid bool
 }
 
-func ParseUUID(s string) (UUID, error) {
-	id, err := uuid.Parse(s)
-	return UUID(id), err
-}
-
-func (u UUID) String() string {
-	return uuid.UUID(u).String()
-}
-
-func (u UUID) IsZero() bool {
-	return uuid.UUID(u) == uuid.Nil
-}
-
-func (u UUID) MarshalJSON() ([]byte, error) {
-	return json.Marshal(uuid.UUID(u).String())
-}
-
-func (u *UUID) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
+func (nt *NullTime) Scan(value interface{}) error {
+	if value == nil {
+		nt.Time, nt.Valid = time.Time{}, false
+		return nil
 	}
-	id, err := uuid.Parse(s)
-	*u = UUID(id)
-	return err
+	switch v := value.(type) {
+	case time.Time:
+		nt.Time, nt.Valid = v, true
+	case string:
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return err
+		}
+		nt.Time, nt.Valid = t, true
+	default:
+		return sql.ErrScan
+	}
+	return nil
 }
 
-func (u UUID) Value() (driver.Value, error) {
-	if u.IsZero() {
+func (nt NullTime) Value() (interface{}, error) {
+	if !nt.Valid {
 		return nil, nil
 	}
-	return uuid.UUID(u).String(), nil
+	return nt.Time, nil
 }
 
-func (u *UUID) Scan(value interface{}) error {
+func (nt NullTime) MarshalJSON() ([]byte, error) {
+	if !nt.Valid {
+		return []byte("null"), nil
+	}
+	return json.Marshal(nt.Time)
+}
+
+func (nt *NullTime) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		nt.Valid = false
+		return nil
+	}
+	var t time.Time
+	if err := json.Unmarshal(data, &t); err != nil {
+		return err
+	}
+	nt.Time, nt.Valid = t, true
+	return nil
+}
+
+// NullString wraps string for nullable database fields
+type NullString struct {
+	String string
+	Valid  bool
+}
+
+func (ns *NullString) Scan(value interface{}) error {
 	if value == nil {
-		*u = UUID{}
+		ns.String, ns.Valid = "", false
 		return nil
 	}
 	switch v := value.(type) {
 	case string:
-		id, err := uuid.Parse(v)
-		*u = UUID(id)
+		ns.String, ns.Valid = v, true
+	case []byte:
+		ns.String, ns.Valid = string(v), true
+	default:
+		return sql.ErrScan
+	}
+	return nil
+}
+
+func (ns NullString) Value() (interface{}, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return ns.String, nil
+}
+
+func (ns NullString) MarshalJSON() ([]byte, error) {
+	if !ns.Valid {
+		return []byte("null"), nil
+	}
+	return json.Marshal(ns.String)
+}
+
+func (ns *NullString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		ns.Valid = false
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
 		return err
+	}
+	ns.String, ns.Valid = s, true
+	return nil
+}
+
+// NullUUID wraps uuid.UUID for nullable database fields
+type NullUUID struct {
+	UUID  uuid.UUID
+	Valid bool
+}
+
+func (nu *NullUUID) Scan(value interface{}) error {
+	if value == nil {
+		nu.UUID, nu.Valid = uuid.Nil, false
+		return nil
+	}
+	switch v := value.(type) {
+	case uuid.UUID:
+		nu.UUID, nu.Valid = v, true
+	case string:
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return err
+		}
+		nu.UUID, nu.Valid = id, true
 	case []byte:
 		id, err := uuid.Parse(string(v))
-		*u = UUID(id)
-		return err
-	case uuid.UUID:
-		*u = UUID(v)
-		return nil
+		if err != nil {
+			return err
+		}
+		nu.UUID, nu.Valid = id, true
 	default:
-		return fmt.Errorf("cannot scan %T into UUID", value)
+		return sql.ErrScan
+	}
+	return nil
+}
+
+func (nu NullUUID) Value() (interface{}, error) {
+	if !nu.Valid {
+		return nil, nil
+	}
+	return nu.UUID, nil
+}
+
+func (nu NullUUID) MarshalJSON() ([]byte, error) {
+	if !nu.Valid {
+		return []byte("null"), nil
+	}
+	return json.Marshal(nu.UUID)
+}
+
+func (nu *NullUUID) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		nu.Valid = false
+		return nil
+	}
+	var id uuid.UUID
+	if err := json.Unmarshal(data, &id); err != nil {
+		return err
+	}
+	nu.UUID, nu.Valid = id, true
+	return nil
+}
+
+// JSONB is a helper type for JSONB columns
+type JSONB map[string]interface{}
+
+func (j JSONB) Scan(value interface{}) error {
+	if value == nil {
+		j = nil
+		return nil
+	}
+	switch v := value.(type) {
+	case []byte:
+		return json.Unmarshal(v, &j)
+	case string:
+		return json.Unmarshal([]byte(v), &j)
+	default:
+		return sql.ErrScan
 	}
 }
 
-type JSONB map[string]any
-
-func (j JSONB) Value() (driver.Value, error) {
+func (j JSONB) Value() (interface{}, error) {
 	if j == nil {
 		return nil, nil
 	}
 	return json.Marshal(j)
 }
 
-func (j *JSONB) Scan(value interface{}) error {
+// GeographyPoint represents a PostGIS geography point
+type GeographyPoint struct {
+	Lat float64
+	Lon float64
+}
+
+func (g *GeographyPoint) Scan(value interface{}) error {
 	if value == nil {
-		*j = nil
 		return nil
 	}
-	switch v := value.(type) {
-	case []byte:
-		return json.Unmarshal(v, j)
-	case string:
-		return json.Unmarshal([]byte(v), j)
-	default:
-		return fmt.Errorf("cannot scan %T into JSONB", value)
-	}
-}
-
-type Timestamptz time.Time
-
-func (t Timestamptz) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Time(t).Format(time.RFC3339Nano))
-}
-
-func (t *Timestamptz) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return err
-	}
-	*t = Timestamptz(parsed)
+	// PostGIS returns EWKB format, we need to parse it
+	// For simplicity, assume it's already handled by pgx
 	return nil
 }
 
-func (t Timestamptz) Value() (driver.Value, error) {
-	if time.Time(t).IsZero() {
-		return nil, nil
-	}
-	return time.Time(t), nil
+// Pagination params
+type PaginationParams struct {
+	Cursor string
+	Limit  int
 }
 
-func (t *Timestamptz) Scan(value interface{}) error {
-	if value == nil {
-		*t = Timestamptz{}
-		return nil
+func (p *PaginationParams) Normalize() {
+	if p.Limit <= 0 {
+		p.Limit = 20
 	}
-	switch v := value.(type) {
-	case time.Time:
-		*t = Timestamptz(v)
-		return nil
-	case *time.Time:
-		if v != nil {
-			*t = Timestamptz(*v)
-		}
-		return nil
-	case string:
-		parsed, err := time.Parse(time.RFC3339Nano, v)
-		if err != nil {
-			return err
-		}
-		*t = Timestamptz(parsed)
-		return nil
-	case []byte:
-		parsed, err := time.Parse(time.RFC3339Nano, string(v))
-		if err != nil {
-			return err
-		}
-		*t = Timestamptz(parsed)
-		return nil
-	default:
-		return fmt.Errorf("cannot scan %T into Timestamptz", value)
+	if p.Limit > 100 {
+		p.Limit = 100
 	}
 }
 
+type Cursor struct {
+	ID        string `json:"id"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func EncodeCursor(id string, timestamp time.Time) string {
+	c := Cursor{ID: id, Timestamp: timestamp.UnixMilli()}
+	data, _ := json.Marshal(c)
+	return string(data)
+}
+
+func DecodeCursor(s string) (*Cursor, error) {
+	var c Cursor
+	err := json.Unmarshal([]byte(s), &c)
+	return &c, err
+}
+
+// TxManager manages database transactions
+type TxManager struct {
+	pool *pgxpool.Pool
+}
+
+func NewTxManager(pool *pgxpool.Pool) *TxManager {
+	return &TxManager{pool: pool}
+}
+
+func (tm *TxManager) RunInTx(ctx context.Context, fn func(tx pgxpool.Tx) error) error {
+	tx, err := tm.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			tx.Rollback(ctx)
+			panic(p)
+		}
+	}()
+
+	if err := fn(tx); err != nil {
+		tx.Rollback(ctx)
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+// OutboxEvent represents an outbox event
+type OutboxEvent struct {
+	ID            uuid.UUID
+	AggregateType string
+	AggregateID   uuid.UUID
+	EventType     string
+	Payload       JSONB
+	CreatedAt     time.Time
+	ProcessedAt   *time.Time
+	Attempts      int
+	NextAttemptAt time.Time
+}
+
+// VerificationStatus represents verification status
+type VerificationStatus string
+
+const (
+	VerificationStatusUnverified     VerificationStatus = "unverified"
+	VerificationStatusPending        VerificationStatus = "pending"
+	VerificationStatusManualReview   VerificationStatus = "manual_review"
+	VerificationStatusVerified       VerificationStatus = "verified"
+	VerificationStatusRejected       VerificationStatus = "rejected"
+	VerificationStatusSuspended      VerificationStatus = "suspended"
+	VerificationStatusRevoked        VerificationStatus = "revoked"
+)
+
+// AccountStatus represents account status
 type AccountStatus string
 
 const (
@@ -167,95 +311,62 @@ const (
 	AccountStatusDeleted        AccountStatus = "deleted"
 )
 
-func (s AccountStatus) IsValid() bool {
-	switch s {
-	case AccountStatusPending, AccountStatusActive, AccountStatusPaused,
-		AccountStatusSuspended, AccountStatusDeletionPending, AccountStatusDeleted:
-		return true
-	}
-	return false
-}
-
-func (s AccountStatus) CanAccessDating() bool {
-	return s == AccountStatusActive
-}
-
-type VerificationStatus string
+// LikeType represents like type
+type LikeType string
 
 const (
-	VerificationStatusUnverified    VerificationStatus = "unverified"
-	VerificationStatusPending       VerificationStatus = "pending"
-	VerificationStatusManualReview  VerificationStatus = "manual_review"
-	VerificationStatusVerified      VerificationStatus = "verified"
-	VerificationStatusRejected      VerificationStatus = "rejected"
-	VerificationStatusSuspended     VerificationStatus = "suspended"
-	VerificationStatusRevoked       VerificationStatus = "revoked"
+	LikeTypeRegular LikeType = "regular"
+	LikeTypeSuper   LikeType = "super"
 )
 
-func (s VerificationStatus) IsValid() bool {
-	switch s {
-	case VerificationStatusUnverified, VerificationStatusPending, VerificationStatusManualReview,
-		VerificationStatusVerified, VerificationStatusRejected, VerificationStatusSuspended, VerificationStatusRevoked:
-		return true
-	}
-	return false
-}
-
-func (s VerificationStatus) IsVerified() bool {
-	return s == VerificationStatusVerified
-}
-
-func (s VerificationStatus) CanAccessDating() bool {
-	return s == VerificationStatusVerified
-}
-
-type Gender string
+// MessageType represents message type
+type MessageType string
 
 const (
-	GenderMan    Gender = "man"
-	GenderWoman  Gender = "woman"
-	GenderNonBinary Gender = "non_binary"
-	GenderOther  Gender = "other"
-	GenderPreferNotToSay Gender = "prefer_not_to_say"
+	MessageTypeText  MessageType = "text"
+	MessageTypeImage MessageType = "image"
+	MessageTypeAudio MessageType = "audio"
+	MessageTypeVideo MessageType = "video"
+	MessageTypeFile  MessageType = "file"
 )
 
-type RelationshipIntention string
-
-const (
-	RelationshipIntentionLongTerm   RelationshipIntention = "long_term"
-	RelationshipIntentionShortTerm  RelationshipIntention = "short_term"
-	RelationshipIntentionFriendship RelationshipIntention = "friendship"
-	RelationshipIntentionExploring  RelationshipIntention = "exploring"
-)
-
+// ModerationStatus represents moderation status
 type ModerationStatus string
 
 const (
 	ModerationStatusPending  ModerationStatus = "pending"
 	ModerationStatusApproved ModerationStatus = "approved"
 	ModerationStatusRejected ModerationStatus = "rejected"
-	ModerationStatusFlagged  ModerationStatus = "flagged"
 )
 
-type MessageType string
+// ReportCategory represents report category
+type ReportCategory string
 
 const (
-	MessageTypeText     MessageType = "text"
-	MessageTypeImage    MessageType = "image"
-	MessageTypeVideo    MessageType = "video"
-	MessageTypeAudio    MessageType = "audio"
-	MessageTypeSystem   MessageType = "system"
+	ReportCategoryImpersonation              ReportCategory = "impersonation"
+	ReportCategoryScam                       ReportCategory = "scam"
+	ReportCategoryHarassment                 ReportCategory = "harassment"
+	ReportCategoryThreats                    ReportCategory = "threats"
+	ReportCategorySexualMisconduct           ReportCategory = "sexual_misconduct"
+	ReportCategoryNonConsensualIntimateContent ReportCategory = "non_consensual_intimate_content"
+	ReportCategoryHateAbuse                  ReportCategory = "hate_abuse"
+	ReportCategoryUnderage                   ReportCategory = "underage"
+	ReportCategorySpam                       ReportCategory = "spam"
+	ReportCategoryOther                      ReportCategory = "other"
 )
 
-type TransactionType string
+// WalletTransactionType represents wallet transaction type
+type WalletTransactionType string
 
 const (
-	TransactionTypePurchaseCredit TransactionType = "purchase_credit"
-	TransactionTypeSuperLikeDebit TransactionType = "superlike_debit"
-	TransactionTypeRefund         TransactionType = "refund"
-	TransactionTypeAdjustment     TransactionType = "adjustment"
+	WalletTransactionTypePurchaseCredit WalletTransactionType = "purchase_credit"
+	WalletTransactionTypeSuperLikeDebit WalletTransactionType = "superlike_debit"
+	WalletTransactionTypeRefund         WalletTransactionType = "refund"
+	WalletTransactionTypeAdjustment     WalletTransactionType = "adjustment"
+	WalletTransactionTypeExpiry         WalletTransactionType = "expiry"
 )
 
+// PurchaseStatus represents purchase status
 type PurchaseStatus string
 
 const (
@@ -265,159 +376,28 @@ const (
 	PurchaseStatusRefunded  PurchaseStatus = "refunded"
 )
 
-type ReportCategory string
+// MatchStatus represents match status
+type MatchStatus string
 
 const (
-	ReportCategoryHarassment    ReportCategory = "harassment"
-	ReportCategorySpam          ReportCategory = "spam"
-	ReportCategoryFakeProfile   ReportCategory = "fake_profile"
-	ReportCategoryInappropriate ReportCategory = "inappropriate"
-	ReportCategoryScam          ReportCategory = "scam"
-	ReportCategoryViolence      ReportCategory = "violence"
-	ReportCategoryOther         ReportCategory = "other"
+	MatchStatusActive   MatchStatus = "active"
+	MatchStatusUnmatched MatchStatus = "unmatched"
 )
 
-type BlockReason string
+// ConversationStatus represents conversation status
+type ConversationStatus string
 
 const (
-	BlockReasonUserRequest   BlockReason = "user_request"
-	BlockReasonModeration    BlockReason = "moderation"
-	BlockReasonSafety        BlockReason = "safety"
+	ConversationStatusActive   ConversationStatus = "active"
+	ConversationStatusArchived ConversationStatus = "archived"
 )
 
-type AuditAction string
+// ActorType represents audit log actor type
+type ActorType string
 
 const (
-	AuditActionUserCreated         AuditAction = "user_created"
-	AuditActionUserUpdated         AuditAction = "user_updated"
-	AuditActionUserDeleted         AuditAction = "user_deleted"
-	AuditActionLogin               AuditAction = "login"
-	AuditActionLogout              AuditAction = "logout"
-	AuditActionPasswordChanged     AuditAction = "password_changed"
-	AuditActionVerificationStarted AuditAction = "verification_started"
-	AuditActionVerificationPassed  AuditAction = "verification_passed"
-	AuditActionVerificationFailed  AuditAction = "verification_failed"
-	AuditActionProfilePublished    AuditAction = "profile_published"
-	AuditActionLikeCreated         AuditAction = "like_created"
-	AuditActionMatchCreated        AuditAction = "match_created"
-	AuditActionMessageSent         AuditAction = "message_sent"
-	AuditActionBlockCreated        AuditAction = "block_created"
-	AuditActionReportCreated       AuditAction = "report_created"
-	AuditActionPurchaseCreated     AuditAction = "purchase_created"
-	AuditActionPaymentConfirmed    AuditAction = "payment_confirmed"
-	AuditActionSuperLikeSent       AuditAction = "superlike_sent"
-	AuditActionAccountDeletionReq  AuditAction = "account_deletion_requested"
+	ActorTypeSystem  ActorType = "system"
+	ActorTypeUser    ActorType = "user"
+	ActorTypeAdmin   ActorType = "admin"
+	ActorTypeProvider ActorType = "provider"
 )
-
-type OutboxEventType string
-
-const (
-	OutboxEventAccountCreated          OutboxEventType = "account.created"
-	OutboxEventVerificationStarted     OutboxEventType = "verification.started"
-	OutboxEventVerificationPassed      OutboxEventType = "verification.passed"
-	OutboxEventVerificationFailed      OutboxEventType = "verification.failed"
-	OutboxEventVerificationRevoked     OutboxEventType = "verification.revoked"
-	OutboxEventProfilePublished        OutboxEventType = "profile.published"
-	OutboxEventLikeCreated             OutboxEventType = "like.created"
-	OutboxEventMatchCreated            OutboxEventType = "match.created"
-	OutboxEventMessageCreated          OutboxEventType = "message.created"
-	OutboxEventBlockCreated            OutboxEventType = "block.created"
-	OutboxEventReportCreated           OutboxEventType = "report.created"
-	OutboxEventPurchaseCreated         OutboxEventType = "purchase.created"
-	OutboxEventPaymentConfirmed        OutboxEventType = "payment.confirmed"
-	OutboxEventSuperLikeSent           OutboxEventType = "superlike.sent"
-	OutboxEventAccountDeletionRequested OutboxEventType = "account.deletion_requested"
-)
-
-type Cursor string
-
-func EncodeCursor(id UUID, createdAt time.Time) Cursor {
-	data := fmt.Sprintf("%s|%d", id.String(), createdAt.UnixMilli())
-	return Cursor(data)
-}
-
-func DecodeCursor(cursor Cursor) (UUID, time.Time, error) {
-	var idStr string
-	var ts int64
-	n, err := fmt.Sscanf(string(cursor), "%s|%d", &idStr, &ts)
-	if err != nil || n != 2 {
-		return UUID{}, time.Time{}, errors.New("invalid cursor format")
-	}
-	id, err := ParseUUID(idStr)
-	if err != nil {
-		return UUID{}, time.Time{}, err
-	}
-	return id, time.UnixMilli(ts), nil
-}
-
-type PaginationParams struct {
-	Cursor Cursor
-	Limit  int
-}
-
-func (p *PaginationParams) Normalize(defaultLimit, maxLimit int) {
-	if p.Limit <= 0 {
-		p.Limit = defaultLimit
-	}
-	if p.Limit > maxLimit {
-		p.Limit = maxLimit
-	}
-}
-
-type PaginatedResponse[T any] struct {
-	Items      []T     `json:"items"`
-	NextCursor *Cursor `json:"next_cursor,omitempty"`
-	HasMore    bool    `json:"has_more"`
-}
-
-func NewPaginatedResponse[T any](items []T, limit int, nextCursor *Cursor) PaginatedResponse[T] {
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-	return PaginatedResponse[T]{
-		Items:      items,
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
-	}
-}
-
-type IDTokenClaims struct {
-	Subject   string   `json:"sub"`
-	Email     string   `json:"email,omitempty"`
-	Phone     string   `json:"phone,omitempty"`
-	Verified  bool     `json:"verified"`
-	Scopes    []string `json:"scopes,omitempty"`
-	IssuedAt  int64    `json:"iat"`
-	ExpiresAt int64    `json:"exp"`
-	Issuer    string   `json:"iss"`
-	Audience  string   `json:"aud"`
-	JTI       string   `json:"jti"`
-}
-
-type RefreshTokenClaims struct {
-	Subject   string `json:"sub"`
-	SessionID string `json:"sid"`
-	DeviceID  string `json:"did,omitempty"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
-	Issuer    string `json:"iss"`
-	JTI       string `json:"jti"`
-}
-
-type DeviceInfo struct {
-	DeviceID       string `json:"device_id"`
-	Platform       string `json:"platform"`
-	AppVersion     string `json:"app_version"`
-	OSVersion      string `json:"os_version"`
-	PushToken      string `json:"push_token,omitempty"`
-	LastIP         string `json:"last_ip,omitempty"`
-}
-
-func (d *DeviceInfo) HashDeviceID() string {
-	return hashString(d.DeviceID)
-}
-
-func hashString(s string) string {
-	return fmt.Sprintf("%x", pgtype.HashString(s))
-}

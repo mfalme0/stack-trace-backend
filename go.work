@@ -2,30 +2,30 @@ go 1.23
 
 use (
 	./cmd/api
-	./cmd/worker
 	./cmd/migrate
-	./internal/auth
+	./cmd/worker
 	./internal/accounts
-	./internal/profiles
-	./internal/media
-	./internal/preferences
-	./internal/interests
-	./internal/compatibility
-	./internal/discovery
-	./internal/likes
-	./internal/matches
-	./internal/messaging
-	./internal/verification
-	./internal/payments
-	./internal/wallet
-	./internal/notifications
-	./internal/moderation
-	./internal/blocks
-	./internal/reports
-	./internal/privacy
-	./internal/consent
 	./internal/admin
 	./internal/audit
+	./internal/auth
+	./internal/blocks
+	./internal/compatibility
+	./internal/consent
+	./internal/discovery
+	./internal/interests
+	./internal/likes
+	./internal/matches
+	./internal/media
+	./internal/messaging
+	./internal/moderation
+	./internal/notifications
 	./internal/outbox
+	./internal/payments
 	./internal/platform
+	./internal/preferences
+	./internal/privacy
+	./internal/profiles
+	./internal/reports
+	./internal/verification
+	./internal/wallet
 )

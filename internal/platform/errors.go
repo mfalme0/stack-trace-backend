@@ -3,15 +3,34 @@ package platform
 import (
 	"errors"
 	"fmt"
-	"net/http"
+)
+
+var (
+	ErrNotFound           = errors.New("not found")
+	ErrAlreadyExists      = errors.New("already exists")
+	ErrInvalidInput       = errors.New("invalid input")
+	ErrUnauthorized       = errors.New("unauthorized")
+	ErrForbidden          = errors.New("forbidden")
+	ErrRateLimited        = errors.New("rate limited")
+	ErrInternal           = errors.New("internal error")
+	ErrVerificationRequired = errors.New("verification required")
+	ErrNotVerified        = errors.New("user not verified")
+	ErrBlocked            = errors.New("user blocked")
+	ErrSuspended          = errors.New("account suspended")
+	ErrDeleted            = errors.New("account deleted")
+	ErrInsufficientCredits = errors.New("insufficient credits")
+	ErrDuplicateAction    = errors.New("duplicate action")
+	ErrInvalidState       = errors.New("invalid state")
+	ErrProviderError      = errors.New("provider error")
+	ErrPaymentFailed      = errors.New("payment failed")
+	ErrIdempotencyConflict = errors.New("idempotency conflict")
 )
 
 type AppError struct {
-	Code       string
-	Message    string
-	StatusCode int
-	Details    map[string]any
-	Err        error
+	Code    string
+	Message string
+	Err     error
+	Details map[string]interface{}
 }
 
 func (e *AppError) Error() string {
@@ -25,40 +44,19 @@ func (e *AppError) Unwrap() error {
 	return e.Err
 }
 
-func NewAppError(code, message string, statusCode int) *AppError {
+func NewAppError(code, message string, err error) *AppError {
 	return &AppError{
-		Code:       code,
-		Message:    message,
-		StatusCode: statusCode,
-		Details:    make(map[string]any),
+		Code:    code,
+		Message: message,
+		Err:     err,
+		Details: make(map[string]interface{}),
 	}
 }
 
-func (e *AppError) WithDetail(key string, value any) *AppError {
+func (e *AppError) WithDetail(key string, value interface{}) *AppError {
 	e.Details[key] = value
 	return e
 }
-
-func (e *AppError) WithError(err error) *AppError {
-	e.Err = err
-	return e
-}
-
-var (
-	ErrUnauthorized       = NewAppError("UNAUTHORIZED", "Authentication required", http.StatusUnauthorized)
-	ErrForbidden          = NewAppError("FORBIDDEN", "Access denied", http.StatusForbidden)
-	ErrNotFound           = NewAppError("NOT_FOUND", "Resource not found", http.StatusNotFound)
-	ErrConflict           = NewAppError("CONFLICT", "Resource conflict", http.StatusConflict)
-	ErrValidation         = NewAppError("VALIDATION_ERROR", "Invalid input", http.StatusBadRequest)
-	ErrInternal           = NewAppError("INTERNAL_ERROR", "Internal server error", http.StatusInternalServerError)
-	ErrRateLimited        = NewAppError("RATE_LIMITED", "Too many requests", http.StatusTooManyRequests)
-	ErrVerificationRequired = NewAppError("VERIFICATION_REQUIRED", "Complete identity verification to continue", http.StatusForbidden)
-	ErrAccountSuspended   = NewAppError("ACCOUNT_SUSPENDED", "Account is suspended", http.StatusForbidden)
-	ErrAccountDeleted     = NewAppError("ACCOUNT_DELETED", "Account has been deleted", http.StatusForbidden)
-	ErrAccountPaused      = NewAppError("ACCOUNT_PAUSED", "Account is paused", http.StatusForbidden)
-	ErrIdempotencyKey     = NewAppError("IDEMPOTENCY_KEY_REQUIRED", "Idempotency key required", http.StatusBadRequest)
-	ErrIdempotencyConflict = NewAppError("IDEMPOTENCY_CONFLICT", "Idempotency key already used", http.StatusConflict)
-)
 
 func IsAppError(err error) (*AppError, bool) {
 	var appErr *AppError
@@ -68,30 +66,66 @@ func IsAppError(err error) (*AppError, bool) {
 	return nil, false
 }
 
-func WrapError(err error, code, message string, statusCode int) *AppError {
-	return NewAppError(code, message, statusCode).WithError(err)
-}
-
 func IsNotFound(err error) bool {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
-		return appErr.StatusCode == http.StatusNotFound
-	}
-	return false
+	return errors.Is(err, ErrNotFound)
 }
 
-func IsConflict(err error) bool {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
-		return appErr.StatusCode == http.StatusConflict
-	}
-	return false
+func IsAlreadyExists(err error) bool {
+	return errors.Is(err, ErrAlreadyExists)
 }
 
-func IsValidation(err error) bool {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
-		return appErr.StatusCode == http.StatusBadRequest && appErr.Code == "VALIDATION_ERROR"
-	}
-	return false
+func IsUnauthorized(err error) bool {
+	return errors.Is(err, ErrUnauthorized)
+}
+
+func IsForbidden(err error) bool {
+	return errors.Is(err, ErrForbidden)
+}
+
+func IsRateLimited(err error) bool {
+	return errors.Is(err, ErrRateLimited)
+}
+
+func IsVerificationRequired(err error) bool {
+	return errors.Is(err, ErrVerificationRequired)
+}
+
+func IsNotVerified(err error) bool {
+	return errors.Is(err, ErrNotVerified)
+}
+
+func IsBlocked(err error) bool {
+	return errors.Is(err, ErrBlocked)
+}
+
+func IsSuspended(err error) bool {
+	return errors.Is(err, ErrSuspended)
+}
+
+func IsDeleted(err error) bool {
+	return errors.Is(err, ErrDeleted)
+}
+
+func IsInsufficientCredits(err error) bool {
+	return errors.Is(err, ErrInsufficientCredits)
+}
+
+func IsDuplicateAction(err error) bool {
+	return errors.Is(err, ErrDuplicateAction)
+}
+
+func IsInvalidState(err error) bool {
+	return errors.Is(err, ErrInvalidState)
+}
+
+func IsProviderError(err error) bool {
+	return errors.Is(err, ErrProviderError)
+}
+
+func IsPaymentFailed(err error) bool {
+	return errors.Is(err, ErrPaymentFailed)
+}
+
+func IsIdempotencyConflict(err error) bool {
+	return errors.Is(err, ErrIdempotencyConflict)
 }

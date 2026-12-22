@@ -2,98 +2,64 @@ package platform
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-
-	"github.com/google/uuid"
 )
 
-type ErrorResponse struct {
-	Error ErrorDetail `json:"error"`
-}
-
-type ErrorDetail struct {
-	Code      string         `json:"code"`
-	Message   string         `json:"message"`
-	RequestID string         `json:"request_id"`
-	Details   map[string]any `json:"details,omitempty"`
-}
-
-func WriteJSON(w http.ResponseWriter, statusCode int, data any) {
+// WriteJSON writes a JSON response
+func WriteJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
+	w.WriteHeader(status)
 	if data != nil {
 		json.NewEncoder(w).Encode(data)
 	}
 }
 
-func WriteError(w http.ResponseWriter, r *http.Request, err error) {
-	requestID := ""
-	if rid, ok := r.Context().Value(RequestIDKey{}).(string); ok {
-		requestID = rid
-	}
+// WriteError writes an error response in the standard format
+func WriteError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 
-	var appErr *AppError
-	if !errors.As(err, &appErr) {
-		appErr = ErrInternal.WithError(err)
-	}
+	requestID := GetRequestID(r)
 
-	resp := ErrorResponse{
-		Error: ErrorDetail{
-			Code:      appErr.Code,
-			Message:   appErr.Message,
-			RequestID: requestID,
-			Details:   appErr.Details,
+	errorResp := map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":       code,
+			"message":    message,
+			"request_id": requestID,
+			"details":    map[string]interface{}{},
 		},
 	}
 
-	WriteJSON(w, appErr.StatusCode, resp)
+	json.NewEncoder(w).Encode(errorResp)
 }
 
-func WriteSuccess(w http.ResponseWriter, r *http.Request, data any, statusCode int) {
-	requestID := ""
-	if rid, ok := r.Context().Value(RequestIDKey{}).(string); ok {
-		requestID = rid
-	}
-	w.Header().Set("X-Request-ID", requestID)
-	WriteJSON(w, statusCode, data)
+// WriteSuccess writes a success response
+func WriteSuccess(w http.ResponseWriter, data interface{}) {
+	WriteJSON(w, http.StatusOK, data)
 }
 
-func WriteCreated(w http.ResponseWriter, r *http.Request, data any) {
-	WriteSuccess(w, r, data, http.StatusCreated)
+// WriteCreated writes a 201 Created response
+func WriteCreated(w http.ResponseWriter, data interface{}) {
+	WriteJSON(w, http.StatusCreated, data)
 }
 
-func WriteOK(w http.ResponseWriter, r *http.Request, data any) {
-	WriteSuccess(w, r, data, http.StatusOK)
-}
-
-func WriteNoContent(w http.ResponseWriter, r *http.Request) {
-	requestID := ""
-	if rid, ok := r.Context().Value(RequestIDKey{}).(string); ok {
-		requestID = rid
-	}
-	w.Header().Set("X-Request-ID", requestID)
+// WriteNoContent writes a 204 No Content response
+func WriteNoContent(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type HealthResponse struct {
-	Status    string            `json:"status"`
-	Version   string            `json:"version"`
-	Timestamp string            `json:"timestamp"`
-	Checks    map[string]string `json:"checks,omitempty"`
+// PaginatedResponse represents a paginated response
+type PaginatedResponse struct {
+	Items      interface{} `json:"items"`
+	NextCursor *string     `json:"next_cursor,omitempty"`
+	HasMore    bool        `json:"has_more"`
 }
 
-func NewHealthResponse(version string, checks map[string]string) HealthResponse {
-	return HealthResponse{
-		Status:    "healthy",
-		Version:   version,
-		Timestamp: uuid.New().String(),
-		Checks:    checks,
-	}
-}
-
-func DecodeJSON(r *http.Request, v interface{}) error {
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(v)
+// WritePaginated writes a paginated response
+func WritePaginated(w http.ResponseWriter, items interface{}, nextCursor *string, hasMore bool) {
+	WriteJSON(w, http.StatusOK, PaginatedResponse{
+		Items:      items,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	})
 }

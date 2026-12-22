@@ -7,13 +7,14 @@ import (
 )
 
 type Config struct {
-	App       AppConfig
-	Database  DatabaseConfig
-	Redis     RedisConfig
-	Auth      AuthConfig
-	Server    ServerConfig
-	Telemetry TelemetryConfig
-	Storage   StorageConfig
+	App          AppConfig
+	Database     DatabaseConfig
+	Redis        RedisConfig
+	Auth         AuthConfig
+	Server       ServerConfig
+	Telemetry    TelemetryConfig
+	Storage      StorageConfig
+	Verification VerificationConfig
 }
 
 type AppConfig struct {
@@ -71,6 +72,15 @@ type StorageConfig struct {
 	QuarantinePrefix string
 }
 
+type VerificationConfig struct {
+	Provider           string
+	SmileIDAPIKey      string
+	SmileIDAPISecret   string
+	SmileIDWebhookSecret string
+	SmileIDBaseURL     string
+	WebhookBaseURL     string
+}
+
 func Load() *Config {
 	return &Config{
 		App: AppConfig{
@@ -120,6 +130,14 @@ func Load() *Config {
 			Region:           getEnv("S3_REGION", "us-east-1"),
 			UseSSL:           getEnvBool("S3_USE_SSL", false),
 			QuarantinePrefix: getEnv("S3_QUARANTINE_PREFIX", "quarantine/"),
+		},
+		Verification: VerificationConfig{
+			Provider:             getEnv("VERIFICATION_PROVIDER", "mock"),
+			SmileIDAPIKey:        getEnv("SMILE_ID_API_KEY", ""),
+			SmileIDAPISecret:     getEnv("SMILE_ID_API_SECRET", ""),
+			SmileIDWebhookSecret: getEnv("SMILE_ID_WEBHOOK_SECRET", ""),
+			SmileIDBaseURL:       getEnv("SMILE_ID_BASE_URL", "https://api.smileidentity.com"),
+			WebhookBaseURL:       getEnv("WEBHOOK_BASE_URL", "http://localhost:8080"),
 		},
 	}
 }
