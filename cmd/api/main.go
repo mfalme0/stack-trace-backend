@@ -11,8 +11,14 @@ import (
 	"time"
 
 	"github.com/mfalme0/stack-trace-backend/internal/auth"
+	"github.com/mfalme0/stack-trace-backend/internal/discovery"
+	"github.com/mfalme0/stack-trace-backend/internal/likes"
+	"github.com/mfalme0/stack-trace-backend/internal/matches"
+	"github.com/mfalme0/stack-trace-backend/internal/messaging"
+	"github.com/mfalme0/stack-trace-backend/internal/payments"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 	"github.com/mfalme0/stack-trace-backend/internal/verification"
+	"github.com/mfalme0/stack-trace-backend/internal/wallet"
 )
 
 func main() {
@@ -77,13 +83,31 @@ func main() {
 	// Initialize services
 	authService := auth.NewService(db, redisClient, cfg.Auth)
 	verificationService := verification.NewVerificationService(db, redisClient, provider, nil, cfg)
+	discoveryService := discovery.NewService(db, redisClient)
+	likesService := likes.NewService(db, redisClient)
+	matchesService := matches.NewService(db, redisClient)
+	messagingService := messaging.NewService(db, redisClient)
+	walletService := wallet.NewService(db, redisClient)
+	paymentsService := payments.NewService(db, redisClient, walletService)
 
 	// Initialize handlers
 	authHandlers := auth.NewHandlers(authService)
 	verificationHandlers := verification.NewHandlers(verificationService)
+	discoveryHandlers := discovery.NewHandlers(discoveryService)
+	likesHandlers := likes.NewHandlers(likesService)
+	matchesHandlers := matches.NewHandlers(matchesService)
+	messagingHandlers := messaging.NewHandlers(messagingService)
+	walletHandlers := wallet.NewHandlers(walletService)
+	paymentsHandlers := payments.NewHandlers(paymentsService)
 
 	// Create HTTP router
-	router := setupRouter(db, redisClient, cfg, authHandlers, verificationHandlers)
+	router := setupRouter(
+		db, redisClient, cfg,
+		authHandlers, verificationHandlers,
+		discoveryHandlers, likesHandlers,
+		matchesHandlers, messagingHandlers,
+		walletHandlers, paymentsHandlers,
+	)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -128,13 +152,19 @@ func setupRouter(
 	cfg *platform.Config,
 	authHandlers *auth.Handlers,
 	verificationHandlers *verification.Handlers,
+	discoveryHandlers *discovery.Handlers,
+	likesHandlers *likes.Handlers,
+	matchesHandlers *matches.Handlers,
+	messagingHandlers *messaging.Handlers,
+	walletHandlers *wallet.Handlers,
+	paymentsHandlers *payments.Handlers,
 ) http.Handler {
 	mux := http.NewServeMux()
 
 	// Middleware chain
 	chain := platform.NewMiddlewareChain(mux)
 	chain.Use(platform.RequestIDMiddleware)
-	chain.Use(platform.LoggingMiddleware(&slog.Logger{}))
+	chain.Use(platform.LoggingMiddleware(slog.Default()))
 	chain.Use(platform.RateLimitMiddleware(redisClient, 100, time.Minute))
 
 	// Health check (no auth)
@@ -166,11 +196,18 @@ func setupRouter(
 
 	// Verified-only routes (require authentication + verification)
 	verifiedMiddleware := platform.VerifiedMiddleware(db)
-	verified := http.NewServeMux()
-	// TODO: Add verified-only routes (discovery, likes, matches, messaging, etc.)
+
+	// Register module routes
+	discovery.RegisterRoutes(mux, discoveryService, authMiddleware, verifiedMiddleware)
+	likes.RegisterRoutes(mux, likesService, authMiddleware, verifiedMiddleware)
+	matches.RegisterRoutes(mux, matchesService, authMiddleware, verifiedMiddleware)
+	messaging.RegisterRoutes(mux, messagingService, authMiddleware, verifiedMiddleware)
+	wallet.RegisterRoutes(mux, walletService, authMiddleware, verifiedMiddleware)
+	payments.RegisterRoutes(mux, paymentsService, authMiddleware, verifiedMiddleware)
 
 	// Webhook routes (no auth, provider signature verification)
 	mux.HandleFunc("POST /v1/webhooks/verification/{provider}", verificationHandlers.WebhookHandler)
+	mux.HandleFunc("POST /v1/webhooks/payments/{provider}", paymentsHandlers.WebhookHandler)
 
 	// Mount middleware chains
 	mux.Handle("/v1/auth/", chain.Use(authMiddleware).Handler())
@@ -182,6 +219,7 @@ func setupRouter(
 	mux.Handle("/v1/conversations/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
 	mux.Handle("/v1/wallet/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
 	mux.Handle("/v1/superlikes/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
+	mux.Handle("/v1/purchases/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
 	mux.Handle("/v1/users/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
 	mux.Handle("/v1/reports", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
 

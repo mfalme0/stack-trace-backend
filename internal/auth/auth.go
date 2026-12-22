@@ -74,7 +74,7 @@ func (s *Service) Register(ctx context.Context, email, phone, password, dateOfBi
 	}
 
 	// Generate tokens
-	tokens, err := s.generateTokens(ctx, user.ID)
+	tokens, err := s.generateTokens(ctx, user.ID.String())
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate tokens: %w", err)
 	}
@@ -100,12 +100,12 @@ func (s *Service) Login(ctx context.Context, identifier, password string) (*User
 	}
 
 	// Update last login
-	if err := s.updateLastLogin(ctx, user.ID); err != nil {
+	if err := s.updateLastLogin(ctx, user.ID.String()); err != nil {
 		return nil, nil, fmt.Errorf("update last login: %w", err)
 	}
 
 	// Generate tokens
-	tokens, err := s.generateTokens(ctx, user.ID)
+	tokens, err := s.generateTokens(ctx, user.ID.String())
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate tokens: %w", err)
 	}
@@ -136,7 +136,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Tokens, er
 	}
 
 	// Generate new tokens
-	tokens, err := s.generateTokens(ctx, session.UserID)
+	tokens, err := s.generateTokens(ctx, session.UserID.String())
 	if err != nil {
 		return nil, fmt.Errorf("generate tokens: %w", err)
 	}
@@ -257,8 +257,12 @@ func (s *Service) generateTokens(ctx context.Context, userID string) (*Tokens, e
 	refreshTokenHash := hashRefreshToken(refreshToken)
 
 	// Store session
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, fmt.Errorf("parse user ID: %w", err)
+	}
 	session := &Session{
-		UserID:           userID,
+		UserID:           userUUID,
 		RefreshTokenHash: refreshTokenHash,
 		ExpiresAt:        time.Now().Add(s.config.RefreshTokenTTL),
 	}
@@ -355,6 +359,45 @@ func isEmail(s string) bool {
 	return len(s) > 0 && s[0] != '+' && (s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z' || s[0] >= '0' && s[0] <= '9')
 }
 
+// ValidateAccessToken validates a JWT access token and returns claims
+func (s *Service) ValidateAccessToken(tokenString string) (jwt.MapClaims, error) {
+	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+		}
+		return []byte(s.config.AccessTokenSecret), nil
+	}, jwt.WithIssuer(s.config.Issuer), jwt.WithAudience(s.config.Audience))
+
+	if err != nil {
+		return nil, err
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		return nil, fmt.Errorf("invalid token")
+	}
+
+	return claims, nil
+}
+
+// GetSession gets a session by ID
+func (s *Service) GetSession(ctx context.Context, sessionID uuid.UUID) (*Session, error) {
+	query := `
+		SELECT id, user_id, refresh_token_hash, created_at, expires_at, revoked_at, last_seen_at
+		FROM user_sessions
+		WHERE id = $1
+	`
+	var session Session
+	err := s.db.Pool.QueryRow(ctx, query, sessionID).Scan(
+		&session.ID, &session.UserID, &session.RefreshTokenHash,
+		&session.CreatedAt, &session.ExpiresAt, &session.RevokedAt, &session.LastSeenAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &session, nil
+}
+
 // Types
 
 type User struct {
@@ -372,7 +415,7 @@ type User struct {
 
 type Session struct {
 	ID               uuid.UUID
-	UserID           string
+	UserID           uuid.UUID
 	RefreshTokenHash string
 	CreatedAt        time.Time
 	ExpiresAt        time.Time

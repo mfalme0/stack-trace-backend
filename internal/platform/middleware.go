@@ -98,7 +98,7 @@ func RateLimitMiddleware(redis *RedisClient, limit int, window time.Duration) fu
 			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", max(0, limit-int(current))))
 
 			if current > int64(limit) {
-				WriteError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Rate limit exceeded")
+				WriteError(w, r, ErrRateLimited)
 				return
 			}
 
@@ -113,13 +113,13 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
-				WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing authorization header")
+				WriteError(w, r, ErrUnauthorized)
 				return
 			}
 
 			parts := strings.SplitN(authHeader, " ", 2)
 			if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
-				WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Invalid authorization header format")
+				WriteError(w, r, ErrUnauthorized.WithDetail("reason", "invalid authorization header format"))
 				return
 			}
 
@@ -128,7 +128,7 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 			// For now, extract user_id from token (in real implementation, validate signature, expiry, etc.)
 			userID := validateToken(token, cfg.AccessTokenSecret)
 			if userID == "" {
-				WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Invalid or expired token")
+				WriteError(w, r, ErrUnauthorized.WithDetail("reason", "invalid or expired token"))
 				return
 			}
 
@@ -144,7 +144,7 @@ func VerifiedMiddleware(db *DB) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			userID := r.Context().Value(UserIDKey)
 			if userID == nil {
-				WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
+				WriteError(w, r, ErrUnauthorized)
 				return
 			}
 
@@ -153,12 +153,12 @@ func VerifiedMiddleware(db *DB) func(http.Handler) http.Handler {
 			var status string
 			err := db.Pool.QueryRow(r.Context(), query, userID).Scan(&status)
 			if err != nil {
-				WriteError(w, r, http.StatusInternalServerError, "VERIFICATION_CHECK_FAILED", "Failed to check verification status")
+				WriteError(w, r, ErrInternal.WithError(err))
 				return
 			}
 
 			if status != "verified" {
-				WriteError(w, r, http.StatusForbidden, "VERIFICATION_REQUIRED", "Complete identity verification to continue")
+				WriteError(w, r, ErrVerificationRequired)
 				return
 			}
 

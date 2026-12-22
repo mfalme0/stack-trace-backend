@@ -273,12 +273,33 @@ func (tm *TxManager) RunInTx(ctx context.Context, fn func(tx pgx.Tx) error) erro
 	return tx.Commit(ctx)
 }
 
+// OutboxEventType represents outbox event type
+type OutboxEventType string
+
+const (
+	OutboxEventAccountCreated          OutboxEventType = "account.created"
+	OutboxEventVerificationStarted     OutboxEventType = "verification.started"
+	OutboxEventVerificationPassed      OutboxEventType = "verification.passed"
+	OutboxEventVerificationFailed      OutboxEventType = "verification.failed"
+	OutboxEventVerificationRevoked     OutboxEventType = "verification.revoked"
+	OutboxEventProfilePublished        OutboxEventType = "profile.published"
+	OutboxEventLikeCreated             OutboxEventType = "like.created"
+	OutboxEventMatchCreated            OutboxEventType = "match.created"
+	OutboxEventMessageCreated          OutboxEventType = "message.created"
+	OutboxEventBlockCreated            OutboxEventType = "block.created"
+	OutboxEventReportCreated           OutboxEventType = "report.created"
+	OutboxEventPurchaseCreated         OutboxEventType = "purchase.created"
+	OutboxEventPaymentConfirmed        OutboxEventType = "payment.confirmed"
+	OutboxEventSuperLikeSent           OutboxEventType = "superlike.sent"
+	OutboxEventAccountDeletionRequested OutboxEventType = "account.deletion_requested"
+)
+
 // OutboxEvent represents an outbox event
 type OutboxEvent struct {
 	ID            uuid.UUID
 	AggregateType string
 	AggregateID   uuid.UUID
-	EventType     string
+	EventType     OutboxEventType
 	Payload       JSONB
 	CreatedAt     time.Time
 	ProcessedAt   *time.Time
@@ -299,6 +320,10 @@ const (
 	VerificationStatusRevoked        VerificationStatus = "revoked"
 )
 
+func (s VerificationStatus) CanAccessDating() bool {
+	return s == VerificationStatusVerified
+}
+
 // AccountStatus represents account status
 type AccountStatus string
 
@@ -310,6 +335,10 @@ const (
 	AccountStatusDeletionPending AccountStatus = "deletion_pending"
 	AccountStatusDeleted        AccountStatus = "deleted"
 )
+
+func (s AccountStatus) CanAccessDating() bool {
+	return s == AccountStatusActive
+}
 
 // LikeType represents like type
 type LikeType string
@@ -401,3 +430,54 @@ const (
 	ActorTypeAdmin   ActorType = "admin"
 	ActorTypeProvider ActorType = "provider"
 )
+
+// AuditAction represents audit log action
+type AuditAction string
+
+const (
+	AuditActionUserCreated           AuditAction = "user_created"
+	AuditActionUserUpdated           AuditAction = "user_updated"
+	AuditActionUserDeleted           AuditAction = "user_deleted"
+	AuditActionLogin                 AuditAction = "login"
+	AuditActionLogout                AuditAction = "logout"
+	AuditActionPasswordChanged       AuditAction = "password_changed"
+	AuditActionVerificationStarted   AuditAction = "verification_started"
+	AuditActionVerificationPassed    AuditAction = "verification_passed"
+	AuditActionVerificationFailed    AuditAction = "verification_failed"
+	AuditActionProfilePublished      AuditAction = "profile_published"
+	AuditActionLikeCreated           AuditAction = "like_created"
+	AuditActionMatchCreated          AuditAction = "match_created"
+	AuditActionMessageSent           AuditAction = "message_sent"
+	AuditActionBlockCreated          AuditAction = "block_created"
+	AuditActionReportCreated         AuditAction = "report_created"
+	AuditActionPurchaseCreated       AuditAction = "purchase_created"
+	AuditActionPaymentConfirmed      AuditAction = "payment_confirmed"
+	AuditActionSuperLikeSent         AuditAction = "superlike_sent"
+	AuditActionAccountDeletionReq    AuditAction = "account_deletion_requested"
+)
+
+// NewUUID generates a new UUID
+func NewUUID() uuid.UUID {
+	return uuid.New()
+}
+
+// WithTransaction executes a function within a database transaction
+func WithTransaction(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			tx.Rollback(ctx)
+			panic(p)
+		}
+	}()
+
+	if err := fn(ctx, tx); err != nil {
+		tx.Rollback(ctx)
+		return err
+	}
+
+	return tx.Commit(ctx)
+}

@@ -23,7 +23,7 @@ func NewService(pool *pgxpool.Pool, outbox *outbox.Outbox) *Service {
 }
 
 type User struct {
-	ID                 platform.UUID
+	ID                 uuid.UUID
 	EmailNormalized    string
 	PhoneE164          string
 	PasswordHash       string
@@ -34,7 +34,7 @@ type User struct {
 	LastLoginAt        *time.Time
 }
 
-func (s *Service) GetUser(ctx context.Context, userID platform.UUID) (*User, error) {
+func (s *Service) GetUser(ctx context.Context, userID uuid.UUID) (*User, error) {
 	query := `
 		SELECT id, email_normalized, phone_e164, password_hash, account_status, verification_status, created_at, updated_at, last_login_at
 		FROM users
@@ -94,7 +94,7 @@ func (s *Service) GetUserByPhone(ctx context.Context, phone string) (*User, erro
 	return &user, nil
 }
 
-func (s *Service) UpdateAccountStatus(ctx context.Context, userID platform.UUID, status platform.AccountStatus, actorType string, actorID *platform.UUID, reason string) error {
+func (s *Service) UpdateAccountStatus(ctx context.Context, userID uuid.UUID, status platform.AccountStatus, actorType string, actorID *uuid.UUID, reason string) error {
 	return platform.WithTransaction(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		query := `
 			UPDATE users
@@ -110,7 +110,7 @@ func (s *Service) UpdateAccountStatus(ctx context.Context, userID platform.UUID,
 	})
 }
 
-func (s *Service) UpdateVerificationStatus(ctx context.Context, userID platform.UUID, status platform.VerificationStatus, actorType string, actorID *platform.UUID, reason string) error {
+func (s *Service) UpdateVerificationStatus(ctx context.Context, userID uuid.UUID, status platform.VerificationStatus, actorType string, actorID *uuid.UUID, reason string) error {
 	return platform.WithTransaction(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		query := `
 			UPDATE users
@@ -145,7 +145,7 @@ func (s *Service) CanAccessDatingFeatures(user *User) bool {
 	return user.AccountStatus.CanAccessDating() && user.VerificationStatus.CanAccessDating()
 }
 
-func (s *Service) RequireVerifiedUser(ctx context.Context, userID platform.UUID) (*User, error) {
+func (s *Service) RequireVerifiedUser(ctx context.Context, userID uuid.UUID) (*User, error) {
 	user, err := s.GetUser(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -173,7 +173,7 @@ func (s *Service) RequireVerifiedUser(ctx context.Context, userID platform.UUID)
 	return user, nil
 }
 
-func (s *Service) AddConsentRecord(ctx context.Context, userID platform.UUID, purpose, noticeVersion, choice, lawfulBasis string) error {
+func (s *Service) AddConsentRecord(ctx context.Context, userID uuid.UUID, purpose, noticeVersion, choice, lawfulBasis string) error {
 	query := `
 		INSERT INTO consent_records (id, user_id, purpose, notice_version, choice, recorded_at, lawful_basis_reference)
 		VALUES ($1, $2, $3, $4, $5, NOW(), $6)
@@ -187,7 +187,7 @@ func (s *Service) AddConsentRecord(ctx context.Context, userID platform.UUID, pu
 	return err
 }
 
-func (s *Service) GetConsentRecords(ctx context.Context, userID platform.UUID) ([]ConsentRecord, error) {
+func (s *Service) GetConsentRecords(ctx context.Context, userID uuid.UUID) ([]ConsentRecord, error) {
 	query := `
 		SELECT id, user_id, purpose, notice_version, choice, recorded_at, withdrawn_at, lawful_basis_reference
 		FROM consent_records
@@ -211,7 +211,7 @@ func (s *Service) GetConsentRecords(ctx context.Context, userID platform.UUID) (
 	return records, rows.Err()
 }
 
-func (s *Service) WithdrawConsent(ctx context.Context, userID platform.UUID, purpose, noticeVersion string) error {
+func (s *Service) WithdrawConsent(ctx context.Context, userID uuid.UUID, purpose, noticeVersion string) error {
 	query := `
 		UPDATE consent_records
 		SET withdrawn_at = NOW(), choice = 'withdrawn'
@@ -221,7 +221,7 @@ func (s *Service) WithdrawConsent(ctx context.Context, userID platform.UUID, pur
 	return err
 }
 
-func (s *Service) addAuditLog(ctx context.Context, tx pgx.Tx, action platform.AuditAction, targetID platform.UUID, targetType, reason, actorType string, actorID *platform.UUID) error {
+func (s *Service) addAuditLog(ctx context.Context, tx pgx.Tx, action platform.AuditAction, targetID uuid.UUID, targetType, reason, actorType string, actorID *uuid.UUID) error {
 	query := `
 		INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, reason_code, request_id, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
@@ -232,8 +232,8 @@ func (s *Service) addAuditLog(ctx context.Context, tx pgx.Tx, action platform.Au
 }
 
 type ConsentRecord struct {
-	ID                   platform.UUID
-	UserID               platform.UUID
+	ID                   uuid.UUID
+	UserID               uuid.UUID
 	Purpose              string
 	NoticeVersion        string
 	Choice               string
@@ -242,7 +242,7 @@ type ConsentRecord struct {
 	LawfulBasisReference string
 }
 
-func (s *Service) GetLegalAcceptances(ctx context.Context, userID platform.UUID) ([]LegalAcceptance, error) {
+func (s *Service) GetLegalAcceptances(ctx context.Context, userID uuid.UUID) ([]LegalAcceptance, error) {
 	query := `
 		SELECT ula.id, ula.user_id, ula.document_version_id, ula.accepted_at, ula.capture_context,
 		       ldv.document_type, ldv.version, ldv.locale, ldv.content_hash, ldv.published_at
@@ -270,9 +270,9 @@ func (s *Service) GetLegalAcceptances(ctx context.Context, userID platform.UUID)
 }
 
 type LegalAcceptance struct {
-	ID                  platform.UUID
-	UserID              platform.UUID
-	DocumentVersionID   platform.UUID
+	ID                  uuid.UUID
+	UserID              uuid.UUID
+	DocumentVersionID   uuid.UUID
 	AcceptedAt          time.Time
 	CaptureContext      string
 	DocumentType        string

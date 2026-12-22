@@ -3,34 +3,37 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 var (
-	ErrNotFound           = errors.New("not found")
-	ErrAlreadyExists      = errors.New("already exists")
-	ErrInvalidInput       = errors.New("invalid input")
-	ErrUnauthorized       = errors.New("unauthorized")
-	ErrForbidden          = errors.New("forbidden")
-	ErrRateLimited        = errors.New("rate limited")
-	ErrInternal           = errors.New("internal error")
-	ErrVerificationRequired = errors.New("verification required")
-	ErrNotVerified        = errors.New("user not verified")
-	ErrBlocked            = errors.New("user blocked")
-	ErrSuspended          = errors.New("account suspended")
-	ErrDeleted            = errors.New("account deleted")
-	ErrInsufficientCredits = errors.New("insufficient credits")
-	ErrDuplicateAction    = errors.New("duplicate action")
-	ErrInvalidState       = errors.New("invalid state")
-	ErrProviderError      = errors.New("provider error")
-	ErrPaymentFailed      = errors.New("payment failed")
-	ErrIdempotencyConflict = errors.New("idempotency conflict")
+	ErrNotFound             = NewAppError("NOT_FOUND", "Resource not found", http.StatusNotFound, errors.New("not found"))
+	ErrAlreadyExists        = NewAppError("ALREADY_EXISTS", "Resource already exists", http.StatusConflict, errors.New("already exists"))
+	ErrInvalidInput         = NewAppError("INVALID_INPUT", "Invalid input", http.StatusBadRequest, errors.New("invalid input"))
+	ErrUnauthorized         = NewAppError("UNAUTHORIZED", "Unauthorized", http.StatusUnauthorized, errors.New("unauthorized"))
+	ErrForbidden            = NewAppError("FORBIDDEN", "Forbidden", http.StatusForbidden, errors.New("forbidden"))
+	ErrRateLimited          = NewAppError("RATE_LIMITED", "Rate limited", http.StatusTooManyRequests, errors.New("rate limited"))
+	ErrInternal             = NewAppError("INTERNAL_ERROR", "Internal server error", http.StatusInternalServerError, errors.New("internal error"))
+	ErrVerificationRequired = NewAppError("VERIFICATION_REQUIRED", "Verification required", http.StatusForbidden, errors.New("verification required"))
+	ErrNotVerified          = NewAppError("NOT_VERIFIED", "User not verified", http.StatusForbidden, errors.New("user not verified"))
+	ErrBlocked              = NewAppError("BLOCKED", "User blocked", http.StatusForbidden, errors.New("user blocked"))
+	ErrSuspended            = NewAppError("SUSPENDED", "Account suspended", http.StatusForbidden, errors.New("account suspended"))
+	ErrDeleted              = NewAppError("DELETED", "Account deleted", http.StatusForbidden, errors.New("account deleted"))
+	ErrInsufficientCredits  = NewAppError("INSUFFICIENT_CREDITS", "Insufficient credits", http.StatusPaymentRequired, errors.New("insufficient credits"))
+	ErrDuplicateAction      = NewAppError("DUPLICATE_ACTION", "Duplicate action", http.StatusConflict, errors.New("duplicate action"))
+	ErrInvalidState         = NewAppError("INVALID_STATE", "Invalid state", http.StatusBadRequest, errors.New("invalid state"))
+	ErrProviderError        = NewAppError("PROVIDER_ERROR", "Provider error", http.StatusBadGateway, errors.New("provider error"))
+	ErrPaymentFailed        = NewAppError("PAYMENT_FAILED", "Payment failed", http.StatusBadRequest, errors.New("payment failed"))
+	ErrIdempotencyConflict  = NewAppError("IDEMPOTENCY_CONFLICT", "Idempotency conflict", http.StatusConflict, errors.New("idempotency conflict"))
+	ErrValidation           = NewAppError("VALIDATION_ERROR", "Validation error", http.StatusBadRequest, errors.New("validation error"))
 )
 
 type AppError struct {
-	Code    string
-	Message string
-	Err     error
-	Details map[string]interface{}
+	Code       string
+	Message    string
+	StatusCode int
+	Err        error
+	Details    map[string]interface{}
 }
 
 func (e *AppError) Error() string {
@@ -44,13 +47,19 @@ func (e *AppError) Unwrap() error {
 	return e.Err
 }
 
-func NewAppError(code, message string, err error) *AppError {
+func NewAppError(code, message string, statusCode int, err error) *AppError {
 	return &AppError{
-		Code:    code,
-		Message: message,
-		Err:     err,
-		Details: make(map[string]interface{}),
+		Code:       code,
+		Message:    message,
+		StatusCode: statusCode,
+		Err:        err,
+		Details:    make(map[string]interface{}),
 	}
+}
+
+func (e *AppError) WithError(err error) *AppError {
+	e.Err = err
+	return e
 }
 
 func (e *AppError) WithDetail(key string, value interface{}) *AppError {

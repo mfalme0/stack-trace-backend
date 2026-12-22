@@ -24,31 +24,31 @@ func (h *Handlers) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	if req.Password == "" || req.DateOfBirth == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Password and date of birth are required")
+		platform.WriteError(w, r, platform.ErrValidation.WithDetail("field", "password and date_of_birth required"))
 		return
 	}
 
 	if req.Email == "" && req.Phone == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Email or phone is required")
+		platform.WriteError(w, r, platform.ErrValidation.WithDetail("field", "email or phone required"))
 		return
 	}
 
 	user, tokens, err := h.service.Register(r.Context(), req.Email, req.Phone, req.Password, req.DateOfBirth)
 	if err != nil {
 		if platform.IsAlreadyExists(err) {
-			platform.WriteError(w, r, http.StatusConflict, "ALREADY_EXISTS", "Account already exists")
+			platform.WriteError(w, r, platform.ErrConflict.WithDetail("reason", "account already exists"))
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "REGISTRATION_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, map[string]interface{}{
+	platform.WriteCreated(w, r, map[string]any{
 		"user":   user,
 		"tokens": tokens,
 	})
@@ -61,30 +61,30 @@ func (h *Handlers) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	if req.Identifier == "" || req.Password == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Identifier and password are required")
+		platform.WriteError(w, r, platform.ErrValidation.WithDetail("field", "identifier and password required"))
 		return
 	}
 
 	user, tokens, err := h.service.Login(r.Context(), req.Identifier, req.Password)
 	if err != nil {
 		if platform.IsUnauthorized(err) {
-			platform.WriteError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+			platform.WriteError(w, r, platform.ErrUnauthorized)
 			return
 		}
 		if platform.IsSuspended(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "ACCOUNT_SUSPENDED", "Account is suspended")
+			platform.WriteError(w, r, platform.ErrForbidden.WithDetail("reason", "account suspended"))
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "LOGIN_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]any{
 		"user":   user,
 		"tokens": tokens,
 	})
@@ -96,26 +96,26 @@ func (h *Handlers) RefreshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	if req.RefreshToken == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Refresh token is required")
+		platform.WriteError(w, r, platform.ErrValidation.WithDetail("field", "refresh_token required"))
 		return
 	}
 
 	tokens, err := h.service.Refresh(r.Context(), req.RefreshToken)
 	if err != nil {
 		if platform.IsUnauthorized(err) {
-			platform.WriteError(w, r, http.StatusUnauthorized, "INVALID_REFRESH_TOKEN", "Invalid or expired refresh token")
+			platform.WriteError(w, r, platform.ErrUnauthorized)
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "REFRESH_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, tokens)
+	platform.WriteOK(w, r, tokens)
 }
 
 func (h *Handlers) LogoutHandler(w http.ResponseWriter, r *http.Request) {
@@ -124,68 +124,68 @@ func (h *Handlers) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	if err := h.service.Logout(r.Context(), req.RefreshToken); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "LOGOUT_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
+	platform.WriteOK(w, r, map[string]string{"status": "logged_out"})
 }
 
 func (h *Handlers) LogoutAllHandler(w http.ResponseWriter, r *http.Request) {
-	userID := platform.GetUserID(r)
-	if userID == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
-	if err := h.service.LogoutAll(r.Context(), userID); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "LOGOUT_ALL_FAILED", err.Error())
+	if err := h.service.LogoutAll(r.Context(), userID.String()); err != nil {
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "all_sessions_revoked"})
+	platform.WriteOK(w, r, map[string]string{"status": "all_sessions_revoked"})
 }
 
 func (h *Handlers) MeHandler(w http.ResponseWriter, r *http.Request) {
-	userID := platform.GetUserID(r)
-	if userID == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
-	user, err := h.service.GetUser(r.Context(), userID)
+	user, err := h.service.GetUser(r.Context(), userID.String())
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "USER_NOT_FOUND", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, user)
+	platform.WriteOK(w, r, user)
 }
 
 func (h *Handlers) UpdateMeHandler(w http.ResponseWriter, r *http.Request) {
-	userID := platform.GetUserID(r)
-	if userID == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	var req map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
-	if err := h.service.UpdateUser(r.Context(), userID, req); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "UPDATE_FAILED", err.Error())
+	if err := h.service.UpdateUser(r.Context(), userID.String(), req); err != nil {
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+	platform.WriteOK(w, r, map[string]string{"status": "updated"})
 }
 
 func (h *Handlers) EmailVerifyHandler(w http.ResponseWriter, r *http.Request) {
@@ -194,12 +194,12 @@ func (h *Handlers) EmailVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	// TODO: Implement email verification
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "email_verified"})
+	platform.WriteOK(w, r, map[string]string{"status": "email_verified"})
 }
 
 func (h *Handlers) PhoneVerifyHandler(w http.ResponseWriter, r *http.Request) {
@@ -208,12 +208,12 @@ func (h *Handlers) PhoneVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	// TODO: Implement phone verification
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "phone_verified"})
+	platform.WriteOK(w, r, map[string]string{"status": "phone_verified"})
 }
 
 func (h *Handlers) RecoveryHandler(w http.ResponseWriter, r *http.Request) {
@@ -222,10 +222,10 @@ func (h *Handlers) RecoveryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrValidation.WithError(err))
 		return
 	}
 
 	// TODO: Implement account recovery
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "recovery_initiated"})
+	platform.WriteOK(w, r, map[string]string{"status": "recovery_initiated"})
 }

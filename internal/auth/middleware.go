@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mfalme0/stack-trace-backend/internal/accounts"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 )
 
