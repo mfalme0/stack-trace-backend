@@ -1,10 +1,9 @@
 package discovery
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
-	"time"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
@@ -19,15 +18,9 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) GetFeedHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -42,7 +35,7 @@ func (h *Handlers) GetFeedHandler(w http.ResponseWriter, r *http.Request) {
 
 	var cursor *Cursor
 	if cursorStr != "" {
-		// Decode cursor (format: timestamp|user_id)
+		// Decode cursor (format: profile_id|shared_interests)
 		var decoded Cursor
 		if err := decodeCursor(cursorStr, &decoded); err == nil {
 			cursor = &decoded
@@ -54,7 +47,7 @@ func (h *Handlers) GetFeedHandler(w http.ResponseWriter, r *http.Request) {
 		Limit:  limit,
 	})
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "DISCOVERY_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -66,41 +59,35 @@ func (h *Handlers) GetFeedHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := map[string]interface{}{
-		"profiles":     profiles,
-		"next_cursor":  nextCursorStr,
-		"has_more":     hasMore,
+		"profiles":    profiles,
+		"next_cursor": nextCursorStr,
+		"has_more":    hasMore,
 	}
 
 	platform.WriteJSON(w, http.StatusOK, response)
 }
 
 func (h *Handlers) GetProfileHandler(w http.ResponseWriter, r *http.Request) {
-	viewerIDStr := platform.GetUserID(r)
-	if viewerIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	viewerID, err := uuid.Parse(viewerIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	viewerID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	targetUserIDStr := r.PathValue("profileId")
 	targetUserID, err := uuid.Parse(targetUserIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_PROFILE_ID", "Invalid profile ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "invalid profile ID"))
 		return
 	}
 
 	profile, err := h.service.GetProfileDetail(r.Context(), viewerID, targetUserID)
 	if err != nil {
 		if platform.IsNotFound(err) {
-			platform.WriteError(w, r, http.StatusNotFound, "PROFILE_NOT_FOUND", "Profile not found")
+			platform.WriteError(w, r, platform.ErrNotFound)
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "PROFILE_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -108,42 +95,36 @@ func (h *Handlers) GetProfileHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) RecordImpressionHandler(w http.ResponseWriter, r *http.Request) {
-	viewerIDStr := platform.GetUserID(r)
-	if viewerIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	viewerID, err := uuid.Parse(viewerIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	viewerID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	var req struct {
-		ProfileID      string `json:"profile_id"`
-		FeedSessionID  string `json:"feed_session_id"`
+		ProfileID     string `json:"profile_id"`
+		FeedSessionID string `json:"feed_session_id"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "invalid request body"))
 		return
 	}
 
 	viewedUserID, err := uuid.Parse(req.ProfileID)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_PROFILE_ID", "Invalid profile ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "invalid profile ID"))
 		return
 	}
 
 	feedSessionID, err := uuid.Parse(req.FeedSessionID)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_SESSION_ID", "Invalid feed session ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "invalid feed session ID"))
 		return
 	}
 
 	if err := h.service.RecordImpression(r.Context(), viewerID, viewedUserID, feedSessionID); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "IMPRESSION_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -151,34 +132,31 @@ func (h *Handlers) RecordImpressionHandler(w http.ResponseWriter, r *http.Reques
 }
 
 // Cursor encoding/decoding
-type Cursor struct {
-	LastSeenAt time.Time
-	LastUserID uuid.UUID
-}
+// Note: Using the same Cursor type from discovery.go
 
 func encodeCursor(c Cursor) string {
-	return c.LastSeenAt.Format(time.RFC3339) + "|" + c.LastUserID.String()
+	return c.LastProfileID.String() + "|" + strconv.Itoa(c.LastSharedInterests)
 }
 
 func decodeCursor(s string, c *Cursor) error {
-	// Simple format: timestamp|user_id
+	// Simple format: profile_id|shared_interests_count
 	parts := splitString(s, "|")
 	if len(parts) != 2 {
 		return platform.ErrInvalidInput
 	}
 
-	ts, err := time.Parse(time.RFC3339, parts[0])
+	id, err := uuid.Parse(parts[0])
 	if err != nil {
 		return err
 	}
 
-	id, err := uuid.Parse(parts[1])
+	sharedInterests, err := parseInt(parts[1])
 	if err != nil {
 		return err
 	}
 
-	c.LastSeenAt = ts
-	c.LastUserID = id
+	c.LastProfileID = id
+	c.LastSharedInterests = sharedInterests
 	return nil
 }
 

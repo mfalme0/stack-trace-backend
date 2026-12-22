@@ -1,7 +1,6 @@
 package likes
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -19,22 +18,16 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) CreateLikeHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	targetUserIDStr := r.PathValue("profileId")
 	targetUserID, err := uuid.Parse(targetUserIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_PROFILE_ID", "Invalid profile ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "profileId"))
 		return
 	}
 
@@ -44,7 +37,7 @@ func (h *Handlers) CreateLikeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithError(err))
 		return
 	}
 
@@ -52,12 +45,12 @@ func (h *Handlers) CreateLikeHandler(w http.ResponseWriter, r *http.Request) {
 		req.Type = "regular"
 	}
 	if req.Type != "regular" && req.Type != "super" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_TYPE", "Type must be 'regular' or 'super'")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "type"))
 		return
 	}
 
 	if req.IdempotencyKey == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency key is required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "idempotency_key"))
 		return
 	}
 
@@ -69,22 +62,22 @@ func (h *Handlers) CreateLikeHandler(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if platform.IsBlocked(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "BLOCKED", "Cannot like this user")
+			platform.WriteError(w, r, platform.ErrBlocked)
 			return
 		}
-		if platform.IsNotVerified(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "VERIFICATION_REQUIRED", "Complete verification to like")
+		if platform.IsNotVerified(err) || platform.IsVerificationRequired(err) {
+			platform.WriteError(w, r, platform.ErrVerificationRequired)
 			return
 		}
 		if platform.IsInsufficientCredits(err) {
-			platform.WriteError(w, r, http.StatusPaymentRequired, "INSUFFICIENT_CREDITS", "Not enough Super Like credits")
+			platform.WriteError(w, r, platform.ErrInsufficientCredits)
 			return
 		}
 		if platform.IsInvalidState(err) {
-			platform.WriteError(w, r, http.StatusConflict, "INELIGIBLE", "User is not eligible to receive likes")
+			platform.WriteError(w, r, platform.ErrInvalidState)
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "LIKE_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -99,26 +92,20 @@ func (h *Handlers) CreateLikeHandler(w http.ResponseWriter, r *http.Request) {
 		response["conversation_id"] = matchResult.ConversationID
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, response)
+	platform.WriteCreated(w, r, response)
 }
 
 func (h *Handlers) CreatePassHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	targetUserIDStr := r.PathValue("profileId")
 	targetUserID, err := uuid.Parse(targetUserIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_PROFILE_ID", "Invalid profile ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "profileId"))
 		return
 	}
 
@@ -127,33 +114,27 @@ func (h *Handlers) CreatePassHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithError(err))
 		return
 	}
 
 	if req.IdempotencyKey == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency key is required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "idempotency_key"))
 		return
 	}
 
 	if err := h.service.CreatePass(r.Context(), userID, targetUserID, req.IdempotencyKey); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "PASS_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "passed"})
+	platform.WriteOK(w, r, map[string]string{"status": "passed"})
 }
 
 func (h *Handlers) GetIncomingLikesHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -175,7 +156,7 @@ func (h *Handlers) GetIncomingLikesHandler(w http.ResponseWriter, r *http.Reques
 
 	likes, nextCursor, hasMore, err := h.service.GetIncomingLikes(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "INCOMING_LIKES_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -185,7 +166,7 @@ func (h *Handlers) GetIncomingLikesHandler(w http.ResponseWriter, r *http.Reques
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"likes":        likes,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,
@@ -193,15 +174,9 @@ func (h *Handlers) GetIncomingLikesHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handlers) GetOutgoingLikesHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -223,7 +198,7 @@ func (h *Handlers) GetOutgoingLikesHandler(w http.ResponseWriter, r *http.Reques
 
 	likes, nextCursor, hasMore, err := h.service.GetOutgoingLikes(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "OUTGOING_LIKES_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -233,7 +208,7 @@ func (h *Handlers) GetOutgoingLikesHandler(w http.ResponseWriter, r *http.Reques
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"likes":        likes,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,

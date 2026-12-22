@@ -9,17 +9,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/mfalme0/stack-trace-backend/internal/wallet"
 )
 
 type Service struct {
-	db    *platform.DB
-	redis *platform.RedisClient
+	db     *platform.DB
+	redis  *platform.RedisClient
+	wallet *wallet.Service
 }
 
-func NewService(db *platform.DB, redis *platform.RedisClient) *Service {
+func NewService(db *platform.DB, redis *platform.RedisClient, wallet *wallet.Service) *Service {
 	return &Service{
-		db:    db,
-		redis: redis,
+		db:     db,
+		redis:  redis,
+		wallet: wallet,
 	}
 }
 
@@ -120,7 +123,7 @@ func (s *Service) CreateLike(ctx context.Context, input CreateLikeInput) (*Like,
 	var like *Like
 	var matchResult *MatchResult
 
-	err := s.db.RunInTx(ctx, func(tx pgx.Tx) error {
+	err = s.db.RunInTx(ctx, func(tx pgx.Tx) error {
 		// Insert like
 		like, err = s.insertLikeTx(ctx, tx, input)
 		if err != nil {
@@ -461,7 +464,7 @@ func (s *Service) createMatchTx(ctx context.Context, tx pgx.Tx, userA, userB uui
 		VALUES ($1)
 		RETURNING id
 	`
-	err := tx.QueryRow(ctx, query, matchID).Scan(&conversationID)
+	err = tx.QueryRow(ctx, query, matchID).Scan(&conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -485,32 +488,9 @@ func (s *Service) createMatchTx(ctx context.Context, tx pgx.Tx, userA, userB uui
 }
 
 func (s *Service) debitSuperLikeTx(ctx context.Context, tx pgx.Tx, userID, likeID uuid.UUID) error {
-	// Insert wallet transaction
-	query := `
-		INSERT INTO wallet_transactions (user_id, transaction_type, amount, reference_type, reference_id, idempotency_key)
-		VALUES ($1, 'superlike_debit', -1, 'like', $2, $3)
-	`
+	// Use wallet service for atomic debit with idempotency
 	idempotencyKey := fmt.Sprintf("superlike_debit_%s", likeID)
-	_, err := tx.Exec(ctx, query, userID, likeID, idempotencyKey)
-	if err != nil {
-		return err
-	}
-
-	// Update cached balance
-	query = `
-		UPDATE superlike_wallets
-		SET cached_balance = cached_balance - 1, updated_at = NOW()
-		WHERE user_id = $1 AND cached_balance > 0
-	`
-	result, err := tx.Exec(ctx, query, userID)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() == 0 {
-		return platform.ErrInsufficientCredits
-	}
-
-	return nil
+	return s.wallet.DebitWalletTx(ctx, tx, userID, 1, "like", likeID, idempotencyKey)
 }
 
 func (s *Service) publishLikeEventTx(ctx context.Context, tx pgx.Tx, like *Like) error {
@@ -543,9 +523,4 @@ type Pass struct {
 	ActorUserID     uuid.UUID
 	RecipientUserID uuid.UUID
 	CreatedAt       time.Time
-}
-
-type Cursor struct {
-	LastSeenAt time.Time
-	LastUserID uuid.UUID
 }

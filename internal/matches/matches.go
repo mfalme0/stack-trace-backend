@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 )
 
@@ -83,7 +82,7 @@ func (s *Service) GetMatches(ctx context.Context, userID uuid.UUID, cursor *Curs
 
 		err := rows.Scan(
 			&match.ID, &match.UserAID, &match.UserBID, &match.CreatedAt, &match.Status,
-			&match.OtherUser.ID, &match.OtherUser.UserID, &match.OtherUser.DisplayName, &match.OtherUser.Age,
+			&match.OtherUser.ID, &match.OtherUser.DisplayName, &match.OtherUser.Age,
 			&match.OtherUser.RelationshipIntention, &match.OtherUser.CoarseLocationLabel,
 			&photoObjectKey, &photoSortOrder,
 		)
@@ -163,7 +162,7 @@ func (s *Service) GetMatch(ctx context.Context, userID, matchID uuid.UUID) (*Mat
 
 	err := s.db.Pool.QueryRow(ctx, query, userID, matchID).Scan(
 		&match.ID, &match.UserAID, &match.UserBID, &match.CreatedAt, &match.Status,
-		&match.OtherUser.ID, &match.OtherUser.UserID, &match.OtherUser.DisplayName, &match.OtherUser.Age,
+		&match.OtherUser.ID, &match.OtherUser.DisplayName, &match.OtherUser.Age,
 		&match.OtherUser.RelationshipIntention, &match.OtherUser.CoarseLocationLabel,
 		&photoObjectKey, &photoSortOrder,
 	)

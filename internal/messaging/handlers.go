@@ -1,9 +1,9 @@
 package messaging
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
@@ -18,15 +18,9 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) GetConversationsHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -48,7 +42,7 @@ func (h *Handlers) GetConversationsHandler(w http.ResponseWriter, r *http.Reques
 
 	conversations, nextCursor, hasMore, err := h.service.GetConversations(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "CONVERSATIONS_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -58,7 +52,7 @@ func (h *Handlers) GetConversationsHandler(w http.ResponseWriter, r *http.Reques
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"conversations": conversations,
 		"next_cursor":   nextCursorStr,
 		"has_more":      hasMore,
@@ -66,22 +60,16 @@ func (h *Handlers) GetConversationsHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handlers) GetMessagesHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	conversationIDStr := r.PathValue("conversationId")
 	conversationID, err := uuid.Parse(conversationIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_CONVERSATION_ID", "Invalid conversation ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid conversation ID"))
 		return
 	}
 
@@ -104,10 +92,10 @@ func (h *Handlers) GetMessagesHandler(w http.ResponseWriter, r *http.Request) {
 	messages, nextCursor, hasMore, err := h.service.GetMessages(r.Context(), userID, conversationID, cursor, limit)
 	if err != nil {
 		if platform.IsForbidden(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "Not a member of this conversation")
+			platform.WriteError(w, r, platform.ErrForbidden)
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "MESSAGES_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -117,7 +105,7 @@ func (h *Handlers) GetMessagesHandler(w http.ResponseWriter, r *http.Request) {
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"messages":     messages,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,
@@ -125,22 +113,16 @@ func (h *Handlers) GetMessagesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) SendMessageHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	conversationIDStr := r.PathValue("conversationId")
 	conversationID, err := uuid.Parse(conversationIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_CONVERSATION_ID", "Invalid conversation ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid conversation ID"))
 		return
 	}
 
@@ -152,12 +134,12 @@ func (h *Handlers) SendMessageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid request body"))
 		return
 	}
 
 	if req.ClientMessageID == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "CLIENT_MESSAGE_ID_REQUIRED", "Client message ID is required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Client message ID is required"))
 		return
 	}
 
@@ -166,59 +148,47 @@ func (h *Handlers) SendMessageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Body == nil && req.MessageType == "text" {
-		platform.WriteError(w, r, http.StatusBadRequest, "BODY_REQUIRED", "Message body is required for text messages")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Message body is required for text messages"))
 		return
 	}
 
 	msg, err := h.service.SendMessage(r.Context(), userID, conversationID, req.Body, req.MessageType, req.ClientMessageID, req.AttachmentIDs)
 	if err != nil {
 		if platform.IsForbidden(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "Cannot send message")
+			platform.WriteError(w, r, platform.ErrForbidden)
 			return
 		}
 		if platform.IsBlocked(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "BLOCKED", "Cannot send message to this user")
+			platform.WriteError(w, r, platform.ErrBlocked)
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "SEND_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, msg)
+	platform.WriteCreated(w, r, msg)
 }
 
 func (h *Handlers) MarkAsReadHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	conversationIDStr := r.PathValue("conversationId")
 	conversationID, err := uuid.Parse(conversationIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_CONVERSATION_ID", "Invalid conversation ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid conversation ID"))
 		return
 	}
 
 	if err := h.service.MarkAsRead(r.Context(), userID, conversationID); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "MARK_READ_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "read"})
-}
-
-// Cursor encoding/decoding
-type Cursor struct {
-	LastSeenAt time.Time
-	LastMessageID uuid.UUID
+	platform.WriteOK(w, r, map[string]string{"status": "read"})
 }
 
 func encodeCursor(c Cursor) string {
@@ -270,5 +240,3 @@ func parseInt(s string) (int, error) {
 	}
 	return result, nil
 }
-
-import "time"

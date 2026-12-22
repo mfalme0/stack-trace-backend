@@ -1,8 +1,8 @@
 package matches
 
 import (
-	"context"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
@@ -17,15 +17,9 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) GetMatchesHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -47,7 +41,7 @@ func (h *Handlers) GetMatchesHandler(w http.ResponseWriter, r *http.Request) {
 
 	matches, nextCursor, hasMore, err := h.service.GetMatches(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "MATCHES_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -57,7 +51,7 @@ func (h *Handlers) GetMatchesHandler(w http.ResponseWriter, r *http.Request) {
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"matches":      matches,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,
@@ -65,79 +59,63 @@ func (h *Handlers) GetMatchesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) GetMatchHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	matchIDStr := r.PathValue("matchId")
 	matchID, err := uuid.Parse(matchIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_MATCH_ID", "Invalid match ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "matchId"))
 		return
 	}
 
 	match, err := h.service.GetMatch(r.Context(), userID, matchID)
 	if err != nil {
 		if platform.IsNotFound(err) {
-			platform.WriteError(w, r, http.StatusNotFound, "MATCH_NOT_FOUND", "Match not found")
+			platform.WriteError(w, r, platform.ErrNotFound.WithDetail("resource", "match"))
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "MATCH_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, match)
+	platform.WriteOK(w, r, match)
 }
 
 func (h *Handlers) UnmatchHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	matchIDStr := r.PathValue("matchId")
 	matchID, err := uuid.Parse(matchIDStr)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_MATCH_ID", "Invalid match ID")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("field", "matchId"))
 		return
 	}
 
 	if err := h.service.Unmatch(r.Context(), userID, matchID); err != nil {
 		if platform.IsForbidden(err) {
-			platform.WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "Not part of this match")
+			platform.WriteError(w, r, platform.ErrForbidden.WithDetail("reason", "not part of this match"))
 			return
 		}
 		if platform.IsNotFound(err) {
-			platform.WriteError(w, r, http.StatusNotFound, "MATCH_NOT_FOUND", "Match not found")
+			platform.WriteError(w, r, platform.ErrNotFound.WithDetail("resource", "match"))
 			return
 		}
-		platform.WriteError(w, r, http.StatusInternalServerError, "UNMATCH_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "unmatched"})
+	platform.WriteOK(w, r, map[string]string{"status": "unmatched"})
 }
 
-// Cursor encoding/decoding
-type Cursor struct {
-	LastSeenAt time.Time
-	LastMatchID uuid.UUID
-}
+// Cursor encoding/decoding - uses Cursor from matches.go
 
 func encodeCursor(c Cursor) string {
 	return c.LastSeenAt.Format(time.RFC3339) + "|" + c.LastMatchID.String()
@@ -188,5 +166,3 @@ func parseInt(s string) (int, error) {
 	}
 	return result, nil
 }
-
-import "time"

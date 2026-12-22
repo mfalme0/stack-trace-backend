@@ -9,6 +9,7 @@ import (
 
 	"github.com/mfalme0/stack-trace-backend/internal/outbox"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/mfalme0/stack-trace-backend/internal/wallet"
 	"github.com/rs/zerolog"
 )
 
@@ -38,6 +39,7 @@ func main() {
 	logger.Info().Msg("Redis connected")
 
 	outbox := outbox.NewOutbox(db.Pool)
+	walletService := wallet.NewService(db, redis, outbox)
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -66,6 +68,20 @@ func main() {
 				return
 			case <-ticker.C:
 				cleanupExpiredSessions(ctx, db, logger)
+			}
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				reconcileWallets(ctx, walletService, logger)
 			}
 		}
 	}()
@@ -112,4 +128,13 @@ func cleanupExpiredSessions(ctx context.Context, db *platform.DB, logger *zerolo
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to cleanup expired sessions")
 	}
+}
+
+func reconcileWallets(ctx context.Context, walletService *wallet.Service, logger *zerolog.Logger) {
+	count, err := walletService.ReconcileAllWallets(ctx, 100)
+	if err != nil {
+		logger.Error().Err(err).Msg("Failed to reconcile wallets")
+		return
+	}
+	logger.Info().Int("reconciled", count).Msg("Wallet reconciliation completed")
 }

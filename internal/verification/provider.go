@@ -122,11 +122,11 @@ func (r *ProviderRegistry) GetDefault() (Provider, bool) {
 
 // VerificationService handles verification business logic
 type VerificationService struct {
-	db           *platform.DB
-	redis        *platform.RedisClient
-	provider     Provider
-	registry     *ProviderRegistry
-	config       platform.Config
+	db       *platform.DB
+	redis    *platform.RedisClient
+	provider Provider
+	registry *ProviderRegistry
+	config   platform.Config
 }
 
 func NewVerificationService(
@@ -153,13 +153,12 @@ func (s *VerificationService) StartVerification(ctx context.Context, userID stri
 		return nil, fmt.Errorf("check pending session: %w", err)
 	}
 	if existing != nil {
-		return existing, nil
-	}
-
-	// Get user details for provider
-	user, err := s.getUser(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
+		return &SessionResult{
+			SessionID:         existing.ID,
+			ProviderReference: existing.ProviderSessionRef,
+			ProviderURL:       "", // Already have session
+			ExpiresAt:         existing.ExpiresAt,
+		}, nil
 	}
 
 	// Create session with provider
@@ -269,17 +268,27 @@ func (s *VerificationService) HandleWebhook(ctx context.Context, r *http.Request
 
 // GetVerificationStatus returns the current verification status for a user
 func (s *VerificationService) GetVerificationStatus(ctx context.Context, userID string) (*VerificationStatus, error) {
-	user, err := s.getUser(ctx, userID)
+	// Get user verification status from users table
+	query := `SELECT verification_status FROM users WHERE id = $1`
+	var status string
+	err := s.db.Pool.QueryRow(ctx, query, userID).Scan(&status)
 	if err != nil {
 		return nil, err
 	}
 
 	session, _ := s.getPendingSession(ctx, userID)
 
+	var sessionID *string
+	var provider *string
+	if session != nil {
+		sessionID = &session.ID
+		provider = &session.Provider
+	}
+
 	return &VerificationStatus{
-		Status:     user.VerificationStatus,
-		SessionID:  session?.ID,
-		Provider:   session?.Provider,
+		Status:     status,
+		SessionID:  sessionID,
+		Provider:   provider,
 	}, nil
 }
 
@@ -540,7 +549,7 @@ type User struct {
 }
 
 type VerificationStatus struct {
-	Status    string
-	SessionID *string
-	Provider  *string
+	Status     string
+	SessionID  *string
+	Provider   *string
 }

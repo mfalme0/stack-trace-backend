@@ -15,6 +15,7 @@ type Config struct {
 	Telemetry    TelemetryConfig
 	Storage      StorageConfig
 	Verification VerificationConfig
+	Payment      PaymentConfig
 }
 
 type AppConfig struct {
@@ -81,6 +82,23 @@ type VerificationConfig struct {
 	WebhookBaseURL     string
 }
 
+type PaymentConfig struct {
+	AppleBundleID      string
+	AppleKeyID         string
+	AppleTeamID        string
+	ApplePrivateKey    string
+	GooglePlayPackageName string
+	GooglePlayServiceAccountJSON string
+	MpesaConsumerKey   string
+	MpesaConsumerSecret string
+	MpesaShortCode     string
+	MpesaPasskey       string
+	MpesaCallbackURL   string
+	StripeSecretKey    string
+	StripeWebhookSecret string
+	StripePublishableKey string
+}
+
 func Load() *Config {
 	return &Config{
 		App: AppConfig{
@@ -138,6 +156,22 @@ func Load() *Config {
 			SmileIDWebhookSecret: getEnv("SMILE_ID_WEBHOOK_SECRET", ""),
 			SmileIDBaseURL:       getEnv("SMILE_ID_BASE_URL", "https://api.smileidentity.com"),
 			WebhookBaseURL:       getEnv("WEBHOOK_BASE_URL", "http://localhost:8080"),
+		},
+		Payment: PaymentConfig{
+			AppleBundleID:            getEnv("APPLE_BUNDLE_ID", ""),
+			AppleKeyID:               getEnv("APPLE_KEY_ID", ""),
+			AppleTeamID:              getEnv("APPLE_TEAM_ID", ""),
+			ApplePrivateKey:          getEnv("APPLE_PRIVATE_KEY", ""),
+			GooglePlayPackageName:    getEnv("GOOGLE_PLAY_PACKAGE_NAME", ""),
+			GooglePlayServiceAccountJSON: getEnv("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", ""),
+			MpesaConsumerKey:         getEnv("MPESA_CONSUMER_KEY", ""),
+			MpesaConsumerSecret:      getEnv("MPESA_CONSUMER_SECRET", ""),
+			MpesaShortCode:           getEnv("MPESA_SHORT_CODE", ""),
+			MpesaPasskey:             getEnv("MPESA_PASSKEY", ""),
+			MpesaCallbackURL:         getEnv("MPESA_CALLBACK_URL", ""),
+			StripeSecretKey:          getEnv("STRIPE_SECRET_KEY", ""),
+			StripeWebhookSecret:      getEnv("STRIPE_WEBHOOK_SECRET", ""),
+			StripePublishableKey:     getEnv("STRIPE_PUBLISHABLE_KEY", ""),
 		},
 	}
 }

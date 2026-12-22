@@ -26,5 +26,6 @@ use (
 	./internal/privacy
 	./internal/profiles
 	./internal/reports
+	./internal/verification
 	./internal/wallet
 )

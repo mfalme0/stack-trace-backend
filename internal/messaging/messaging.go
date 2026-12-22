@@ -2,41 +2,43 @@ package messaging
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/mfalme0/stack-trace-backend/internal/outbox"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 )
 
 type Service struct {
-	db    *platform.DB
-	redis *platform.RedisClient
+	db     *platform.DB
+	redis  *platform.RedisClient
+	outbox *outbox.Outbox
 }
 
-func NewService(db *platform.DB, redis *platform.RedisClient) *Service {
+func NewService(db *platform.DB, redis *platform.RedisClient, outbox *outbox.Outbox) *Service {
 	return &Service{
-		db:    db,
-		redis: redis,
+		db:     db,
+		redis:  redis,
+		outbox: outbox,
 	}
 }
 
 type Conversation struct {
-	ID             uuid.UUID
-	MatchID        uuid.UUID
-	CreatedAt      time.Time
-	Status         string
-	OtherUser      *ConversationUser
-	LastMessage    *Message
-	UnreadCount    int
+	ID          uuid.UUID
+	MatchID     uuid.UUID
+	CreatedAt   time.Time
+	Status      string
+	OtherUser   *ConversationUser
+	LastMessage *Message
+	UnreadCount int
 }
 
 type ConversationUser struct {
-	ID           uuid.UUID
-	DisplayName  string
-	AvatarURL    *string
+	ID          uuid.UUID
+	DisplayName string
+	AvatarURL   *string
 }
 
 type Message struct {
@@ -60,37 +62,65 @@ type MessageSender struct {
 }
 
 type Attachment struct {
-	ID           uuid.UUID
-	ObjectKey    string
-	MediaType    string
-	ModerationStatus string
+	ID                uuid.UUID
+	ObjectKey         string
+	MediaType         string
+	ModerationStatus  string
 }
 
 type Cursor struct {
-	LastSeenAt time.Time
+	LastSeenAt    time.Time
 	LastMessageID uuid.UUID
 }
 
-// GetConversations returns all conversations for a user
+// GetConversations returns all conversations for a user with pagination
 func (s *Service) GetConversations(ctx context.Context, userID uuid.UUID, cursor *Cursor, limit int) ([]Conversation, *Cursor, bool, error) {
-	query := `
+	// Build query with cursor support
+	// Unread count: messages after the user's last_read_message_id
+	baseQuery := `
 		SELECT c.id, c.match_id, c.created_at, c.status,
-		       p.id, p.user_id, p.display_name,
-		       m.id, m.conversation_id, m.sender_user_id, m.client_message_id, m.body, m.message_type, m.moderation_status, m.created_at,
-		       (SELECT COUNT(*) FROM messages m2 WHERE m2.conversation_id = c.id AND m2.created_at > cm.last_read_message_id) as unread_count
+		       p.id, p.display_name, p.avatar_url,
+		       lm.id, lm.conversation_id, lm.sender_user_id, lm.client_message_id, lm.body, lm.message_type, lm.moderation_status, lm.created_at,
+		       COALESCE((
+		           SELECT COUNT(*)
+		           FROM messages m2
+		           WHERE m2.conversation_id = c.id
+		             AND m2.moderation_status = 'approved'
+		             AND (
+		                 cm.last_read_message_id IS NULL
+		                 OR m2.created_at > (
+		                     SELECT created_at FROM messages WHERE id = cm.last_read_message_id
+		                 )
+		             )
+		       ), 0) as unread_count
 		FROM conversations c
 		JOIN conversation_members cm ON cm.conversation_id = c.id
 		JOIN matches m ON m.id = c.match_id
 		JOIN profiles p ON p.user_id = CASE WHEN m.user_a_id = $1 THEN m.user_b_id ELSE m.user_a_id END
-		LEFT JOIN messages m ON m.id = (
-			SELECT id FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1
-		)
+		LEFT JOIN LATERAL (
+			SELECT id, conversation_id, sender_user_id, client_message_id, body, message_type, moderation_status, created_at
+			FROM messages
+			WHERE conversation_id = c.id
+			  AND moderation_status = 'approved'
+			ORDER BY created_at DESC
+			LIMIT 1
+		) lm ON true
 		WHERE cm.user_id = $1 AND c.status = 'active'
-		ORDER BY COALESCE(m.created_at, c.created_at) DESC
-		LIMIT $2
 	`
 
-	rows, err := s.db.Pool.Query(ctx, query, userID, limit+1)
+	args := []interface{}{userID}
+	paramIdx := 2
+
+	if cursor != nil {
+		baseQuery += fmt.Sprintf(` AND COALESCE(lm.created_at, c.created_at) < $%d`, paramIdx)
+		args = append(args, cursor.LastSeenAt)
+		paramIdx++
+	}
+
+	baseQuery += fmt.Sprintf(` ORDER BY COALESCE(lm.created_at, c.created_at) DESC LIMIT $%d`, paramIdx)
+	args = append(args, limit+1)
+
+	rows, err := s.db.Pool.Query(ctx, baseQuery, args...)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -101,15 +131,17 @@ func (s *Service) GetConversations(ctx context.Context, userID uuid.UUID, cursor
 
 	for rows.Next() {
 		var conv Conversation
+		var otherUser ConversationUser
 		var lastMessage *Message
 		var msgBody, msgType, msgModStatus *string
 		var msgCreatedAt *time.Time
-		var senderID *uuid.UUID
-		var senderName *string
+		var msgID, msgConvID, msgSenderID *uuid.UUID
+		var msgClientMsgID *string
 
 		err := rows.Scan(
 			&conv.ID, &conv.MatchID, &conv.CreatedAt, &conv.Status,
-			&conv.OtherUser.ID, &conv.OtherUser.UserID, &conv.OtherUser.DisplayName,
+			&otherUser.ID, &otherUser.DisplayName, &otherUser.AvatarURL,
+			&msgID, &msgConvID, &msgSenderID, &msgClientMsgID,
 			&msgBody, &msgType, &msgModStatus, &msgCreatedAt,
 			&conv.UnreadCount,
 		)
@@ -117,13 +149,18 @@ func (s *Service) GetConversations(ctx context.Context, userID uuid.UUID, cursor
 			return nil, nil, false, err
 		}
 
-		if msgBody != nil {
+		conv.OtherUser = &otherUser
+
+		if msgBody != nil && msgID != nil {
 			lastMessage = &Message{
-				ConversationID: conv.ID,
-				Body: msgBody,
-				MessageType: *msgType,
+				ID:              *msgID,
+				ConversationID:  *msgConvID,
+				SenderUserID:    *msgSenderID,
+				ClientMessageID: *msgClientMsgID,
+				Body:            msgBody,
+				MessageType:     *msgType,
 				ModerationStatus: *msgModStatus,
-				CreatedAt: *msgCreatedAt,
+				CreatedAt:       *msgCreatedAt,
 			}
 			conv.LastMessage = lastMessage
 		}
@@ -137,7 +174,7 @@ func (s *Service) GetConversations(ctx context.Context, userID uuid.UUID, cursor
 		last := conversations[len(conversations)-1]
 		if last.LastMessage != nil {
 			lastCursor = &Cursor{
-				LastSeenAt: last.LastMessage.CreatedAt,
+				LastSeenAt:    last.LastMessage.CreatedAt,
 				LastMessageID: last.LastMessage.ID,
 			}
 		}
@@ -146,7 +183,7 @@ func (s *Service) GetConversations(ctx context.Context, userID uuid.UUID, cursor
 	return conversations, lastCursor, hasMore, nil
 }
 
-// GetMessages returns messages for a conversation
+// GetMessages returns messages for a conversation with cursor pagination (before cursor)
 func (s *Service) GetMessages(ctx context.Context, userID, conversationID uuid.UUID, cursor *Cursor, limit int) ([]Message, *Cursor, bool, error) {
 	// Verify user is member of conversation
 	member, err := s.isConversationMember(ctx, userID, conversationID)
@@ -157,19 +194,31 @@ func (s *Service) GetMessages(ctx context.Context, userID, conversationID uuid.U
 		return nil, nil, false, platform.ErrForbidden
 	}
 
+	// Build query with cursor support
 	query := `
 		SELECT m.id, m.conversation_id, m.sender_user_id, m.client_message_id, m.body, m.message_type, m.moderation_status, m.created_at, m.edited_at, m.deleted_at,
-		       p.id, p.user_id, p.display_name,
+		       p.id, p.display_name,
 		       a.id, a.object_key, a.media_type, a.moderation_status
 		FROM messages m
 		JOIN profiles p ON p.user_id = m.sender_user_id
 		LEFT JOIN message_attachments a ON a.message_id = m.id AND a.moderation_status = 'approved'
 		WHERE m.conversation_id = $1
-		ORDER BY m.created_at DESC
-		LIMIT $2
+		  AND m.moderation_status = 'approved'
 	`
 
-	rows, err := s.db.Pool.Query(ctx, query, conversationID, limit+1)
+	args := []interface{}{conversationID}
+	paramIdx := 2
+
+	if cursor != nil {
+		query += fmt.Sprintf(` AND m.created_at < $%d`, paramIdx)
+		args = append(args, cursor.LastSeenAt)
+		paramIdx++
+	}
+
+	query += fmt.Sprintf(` ORDER BY m.created_at DESC LIMIT $%d`, paramIdx)
+	args = append(args, limit+1)
+
+	rows, err := s.db.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -181,30 +230,27 @@ func (s *Service) GetMessages(ctx context.Context, userID, conversationID uuid.U
 
 	for rows.Next() {
 		var msg Message
-		var sender SenderInfo
+		var sender MessageSender
 		var attachmentID *uuid.UUID
 		var attachmentObjectKey, attachmentMediaType, attachmentModStatus *string
 
 		err := rows.Scan(
 			&msg.ID, &msg.ConversationID, &msg.SenderUserID, &msg.ClientMessageID, &msg.Body, &msg.MessageType, &msg.ModerationStatus, &msg.CreatedAt, &msg.EditedAt, &msg.DeletedAt,
-			&sender.ID, &sender.UserID, &sender.DisplayName,
+			&sender.ID, &sender.DisplayName,
 			&attachmentID, &attachmentObjectKey, &attachmentMediaType, &attachmentModStatus,
 		)
 		if err != nil {
 			return nil, nil, false, err
 		}
 
-		msg.Sender = &MessageSender{
-			ID: sender.ID,
-			DisplayName: sender.DisplayName,
-		}
+		msg.Sender = &sender
 
 		if attachmentID != nil {
 			attachmentsMap[msg.ID] = append(attachmentsMap[msg.ID], Attachment{
-				ID: *attachmentID,
-				ObjectKey: *attachmentObjectKey,
-				MediaType: *attachmentMediaType,
-				ModerationStatus: *attachmentModStatus,
+				ID:                *attachmentID,
+				ObjectKey:         *attachmentObjectKey,
+				MediaType:         *attachmentMediaType,
+				ModerationStatus:  *attachmentModStatus,
 			})
 		}
 
@@ -223,7 +269,7 @@ func (s *Service) GetMessages(ctx context.Context, userID, conversationID uuid.U
 		messages = messages[:limit]
 		last := messages[len(messages)-1]
 		lastCursor = &Cursor{
-			LastSeenAt: last.CreatedAt,
+			LastSeenAt:    last.CreatedAt,
 			LastMessageID: last.ID,
 		}
 	}
@@ -231,7 +277,7 @@ func (s *Service) GetMessages(ctx context.Context, userID, conversationID uuid.U
 	return messages, lastCursor, hasMore, nil
 }
 
-// SendMessage sends a message
+// SendMessage sends a message with idempotency (client_message_id) and block enforcement
 func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.UUID, body *string, messageType string, clientMessageID string, attachmentIDs []uuid.UUID) (*Message, error) {
 	// Verify user is member of conversation
 	member, err := s.isConversationMember(ctx, userID, conversationID)
@@ -242,20 +288,22 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.U
 		return nil, platform.ErrForbidden
 	}
 
-	// Check for duplicate client message ID
+	// Check for duplicate client message ID (idempotency)
 	existing, err := s.getMessageByClientID(ctx, userID, clientMessageID)
 	if err != nil {
 		return nil, err
 	}
 	if existing != nil {
-		return existing, nil // Idempotent
+		return existing, nil // Idempotent - return existing message
 	}
 
-	// Verify other participant is not blocked
+	// Verify other participant - check blocks in both directions
 	otherUserID, err := s.getOtherParticipant(ctx, userID, conversationID)
 	if err != nil {
 		return nil, err
 	}
+
+	// Check if other user blocked the sender
 	blocked, err := s.isBlocked(ctx, otherUserID, userID)
 	if err != nil {
 		return nil, err
@@ -264,7 +312,16 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.U
 		return nil, platform.ErrBlocked
 	}
 
-	// Create message in transaction
+	// Check if sender blocked the other user
+	blocked, err = s.isBlocked(ctx, userID, otherUserID)
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, platform.ErrBlocked
+	}
+
+	// Create message in transaction - persist before ack
 	var msg *Message
 	err = s.db.RunInTx(ctx, func(tx pgx.Tx) error {
 		query := `
@@ -273,11 +330,11 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.U
 			RETURNING id, created_at
 		`
 		msg = &Message{
-			ConversationID: conversationID,
-			SenderUserID: userID,
-			ClientMessageID: clientMessageID,
-			Body: body,
-			MessageType: messageType,
+			ConversationID:   conversationID,
+			SenderUserID:     userID,
+			ClientMessageID:  clientMessageID,
+			Body:             body,
+			MessageType:      messageType,
 			ModerationStatus: "pending",
 		}
 
@@ -297,21 +354,19 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.U
 			}
 		}
 
-		// Publish outbox event
+		// Publish outbox event for async processing (notifications, etc.)
 		payload := map[string]interface{}{
-			"message_id": msg.ID,
-			"conversation_id": conversationID,
-			"sender_user_id": userID,
-			"message_type": messageType,
+			"message_id":       msg.ID,
+			"conversation_id":  conversationID,
+			"sender_user_id":   userID,
+			"message_type":     messageType,
 		}
-		payloadBytes, _ := json.Marshal(payload)
 
-		query = `
-			INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, next_attempt_at)
-			VALUES ('message', $1, 'message.created', $2, NOW())
-		`
-		_, err = tx.Exec(ctx, query, msg.ID, payloadBytes)
-		return err
+		if err := s.outbox.AddEvent(ctx, tx, "message", msg.ID, platform.OutboxEventMessageCreated, payload); err != nil {
+			return err
+		}
+
+		return nil
 	})
 
 	if err != nil {
@@ -321,14 +376,14 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID uuid.U
 	// Get sender info
 	sender, _ := s.getUserProfile(ctx, userID)
 	msg.Sender = &MessageSender{
-		ID: userID,
+		ID:          userID,
 		DisplayName: sender.DisplayName,
 	}
 
 	return msg, nil
 }
 
-// MarkAsRead marks messages as read
+// MarkAsRead marks messages as read by updating last_read_message_id
 func (s *Service) MarkAsRead(ctx context.Context, userID, conversationID uuid.UUID) error {
 	// Verify user is member
 	member, err := s.isConversationMember(ctx, userID, conversationID)
@@ -339,9 +394,9 @@ func (s *Service) MarkAsRead(ctx context.Context, userID, conversationID uuid.UU
 		return platform.ErrForbidden
 	}
 
-	// Get latest message ID
+	// Get latest approved message ID
 	query := `
-		SELECT id FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 1
+		SELECT id FROM messages WHERE conversation_id = $1 AND moderation_status = 'approved' ORDER BY created_at DESC LIMIT 1
 	`
 	var lastMessageID *uuid.UUID
 	err = s.db.Pool.QueryRow(ctx, query, conversationID).Scan(&lastMessageID)
@@ -414,12 +469,6 @@ func (s *Service) getUserProfile(ctx context.Context, userID uuid.UUID) (*UserPr
 }
 
 type UserProfile struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	DisplayName string
-}
-
-type SenderInfo struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
 	DisplayName string

@@ -54,3 +54,24 @@ func (db *DB) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 func (db *DB) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	return db.Pool.Begin(ctx)
 }
+
+// RunInTx executes a function within a database transaction
+func (db *DB) RunInTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			tx.Rollback(ctx)
+			panic(p)
+		}
+	}()
+
+	if err := fn(tx); err != nil {
+		tx.Rollback(ctx)
+		return err
+	}
+
+	return tx.Commit(ctx)
+}

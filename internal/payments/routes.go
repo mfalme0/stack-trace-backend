@@ -1,23 +1,24 @@
 package payments
 
 import (
-	"net/http"
-
-	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/go-chi/chi/v5"
+	"github.com/mfalme0/stack-trace-backend/internal/auth"
+	"github.com/mfalme0/stack-trace-backend/internal/accounts"
 )
 
-func RegisterRoutes(mux *http.ServeMux, service *Service, authMiddleware func(http.Handler) http.Handler, verifiedMiddleware func(http.Handler) http.Handler) {
+func RegisterRoutes(r chi.Router, service *Service, authService *auth.Service, accountsService *accounts.Service) {
 	handlers := NewHandlers(service)
 
-	// Verified-only routes
-	verified := http.NewServeMux()
-	verified.HandleFunc("GET /v1/superlikes/packs", handlers.GetPacksHandler)
-	verified.HandleFunc("POST /v1/purchases", handlers.CreatePurchaseHandler)
-	verified.HandleFunc("GET /v1/purchases", handlers.GetPurchasesHandler)
+	// Verified-only routes group
+	r.Group(func(r chi.Router) {
+		r.Use(auth.AuthMiddleware(authService))
+		r.Use(auth.VerifiedOnlyMiddleware(accountsService))
 
-	mux.Handle("/v1/superlikes/", verifiedMiddleware(authMiddleware(verified)))
-	mux.Handle("/v1/purchases/", verifiedMiddleware(authMiddleware(verified)))
+		r.Get("/v1/superlikes/packs", handlers.GetPacksHandler)
+		r.Post("/v1/purchases", handlers.CreatePurchaseHandler)
+		r.Get("/v1/purchases", handlers.GetPurchasesHandler)
+	})
 
-	// Webhook routes (no auth, provider signature verification)
-	mux.HandleFunc("POST /v1/webhooks/payments/{provider}", handlers.WebhookHandler)
+	// Webhook routes (no auth, provider signature verification at handler level)
+	r.Post("/v1/webhooks/payments/{provider}", handlers.WebhookHandler)
 }

@@ -1,21 +1,22 @@
 package likes
 
 import (
-	"net/http"
-
-	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/go-chi/chi/v5"
+	"github.com/mfalme0/stack-trace-backend/internal/auth"
+	"github.com/mfalme0/stack-trace-backend/internal/accounts"
 )
 
-func RegisterRoutes(mux *http.ServeMux, service *Service, authMiddleware func(http.Handler) http.Handler, verifiedMiddleware func(http.Handler) http.Handler) {
+func RegisterRoutes(r chi.Router, service *Service, authService *auth.Service, accountsService *accounts.Service) {
 	handlers := NewHandlers(service)
 
-	// Verified-only routes
-	verified := http.NewServeMux()
-	verified.HandleFunc("POST /v1/profiles/{profileId}/like", handlers.CreateLikeHandler)
-	verified.HandleFunc("POST /v1/profiles/{profileId}/pass", handlers.CreatePassHandler)
-	verified.HandleFunc("GET /v1/likes/incoming", handlers.GetIncomingLikesHandler)
-	verified.HandleFunc("GET /v1/likes/outgoing", handlers.GetOutgoingLikesHandler)
+	// Verified-only routes group
+	r.Group(func(r chi.Router) {
+		r.Use(auth.AuthMiddleware(authService))
+		r.Use(auth.VerifiedOnlyMiddleware(accountsService))
 
-	mux.Handle("/v1/profiles/", verifiedMiddleware(authMiddleware(verified)))
-	mux.Handle("/v1/likes/", verifiedMiddleware(authMiddleware(verified)))
+		r.Post("/v1/profiles/{profileId}/like", handlers.CreateLikeHandler)
+		r.Post("/v1/profiles/{profileId}/pass", handlers.CreatePassHandler)
+		r.Get("/v1/likes/incoming", handlers.GetIncomingLikesHandler)
+		r.Get("/v1/likes/outgoing", handlers.GetOutgoingLikesHandler)
+	})
 }

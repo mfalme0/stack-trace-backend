@@ -12,8 +12,15 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/mfalme0/stack-trace-backend/internal/auth"
 	"github.com/mfalme0/stack-trace-backend/internal/accounts"
+	"github.com/mfalme0/stack-trace-backend/internal/discovery"
+	"github.com/mfalme0/stack-trace-backend/internal/likes"
+	"github.com/mfalme0/stack-trace-backend/internal/matches"
+	"github.com/mfalme0/stack-trace-backend/internal/messaging"
 	"github.com/mfalme0/stack-trace-backend/internal/outbox"
+	"github.com/mfalme0/stack-trace-backend/internal/payments"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/mfalme0/stack-trace-backend/internal/verification"
+	"github.com/mfalme0/stack-trace-backend/internal/wallet"
 	"github.com/rs/zerolog"
 )
 
@@ -47,9 +54,37 @@ func main() {
 	outboxService := outbox.NewOutbox(db.Pool)
 	authService := auth.NewService(db, redisClient, cfg.Auth)
 	accountsService := accounts.NewService(db.Pool, outboxService)
+	// Initialize verification provider
+	var verificationProvider verification.Provider
+	if cfg.Verification.Provider == "smileid" {
+		verificationProvider, _ = verification.NewProvider(verification.ProviderConfig{
+			Provider:      "smileid",
+			APIKey:        cfg.Verification.SmileIDAPIKey,
+			APISecret:     cfg.Verification.SmileIDAPISecret,
+			WebhookSecret: cfg.Verification.SmileIDWebhookSecret,
+			BaseURL:       cfg.Verification.SmileIDBaseURL,
+		}, http.DefaultClient)
+	} else {
+		verificationProvider, _ = verification.NewProvider(verification.ProviderConfig{
+			Provider:  "mock",
+			BaseURL:   cfg.Verification.WebhookBaseURL,
+		}, http.DefaultClient)
+	}
+	verificationRegistry := verification.NewProviderRegistry()
+	verificationRegistry.Register(verificationProvider.Name(), verificationProvider)
+	
+	verificationService := verification.NewVerificationService(db, redisClient, verificationProvider, verificationRegistry, *cfg)
+	walletService := wallet.NewService(db, redisClient, outboxService)
+	paymentsService := payments.NewService(db, redisClient, walletService, outboxService, &cfg.Payment)
+	likesService := likes.NewService(db, redisClient, walletService)
+	discoveryService := discovery.NewService(db, redisClient)
+	messagingService := messaging.NewService(db, redisClient, outboxService)
+	matchesService := matches.NewService(db, redisClient)
 
 	// Initialize handlers
 	authHandlers := auth.NewHandlers(authService)
+	verificationHandlers := verification.NewHandlers(verificationService)
+	paymentsHandlers := payments.NewHandlers(paymentsService)
 
 	// Create HTTP router
 	router := chi.NewRouter()
@@ -78,7 +113,7 @@ func main() {
 		})
 	})
 
-	// Protected routes (require authentication)
+	// Protected routes (require authentication + verification)
 	router.Group(func(r chi.Router) {
 		r.Use(auth.AuthMiddleware(authService))
 		r.Use(auth.VerifiedOnlyMiddleware(accountsService))
@@ -87,6 +122,33 @@ func main() {
 			userID, _ := platform.GetUserID(r.Context())
 			platform.WriteOK(w, r, map[string]string{"user_id": userID.String()})
 		})
+
+		// Register wallet routes
+		wallet.RegisterRoutes(r, walletService, authService, accountsService)
+
+		// Register payments routes
+		payments.RegisterRoutes(r, paymentsService, authService, accountsService)
+
+		// Register likes routes
+		likes.RegisterRoutes(r, likesService, authService, accountsService)
+
+		// Register discovery routes
+		discovery.RegisterRoutes(r, discoveryService, authService, accountsService)
+
+		// Register messaging routes
+		messaging.RegisterRoutes(r, messagingService, authService, accountsService)
+
+		// Register verification routes
+		verification.RegisterRoutes(r, verificationService, authService, accountsService)
+
+		// Register matches routes
+		matches.RegisterRoutes(r, matchesService, authService, accountsService)
+	})
+
+	// Webhook routes (no auth, provider signature verification)
+	router.Route("/v1/webhooks", func(r chi.Router) {
+		r.Post("/payments/{provider}", paymentsHandlers.WebhookHandler)
+		r.Post("/verification/{provider}", verificationHandlers.WebhookHandler)
 	})
 
 	// Create HTTP server

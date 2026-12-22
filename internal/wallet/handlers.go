@@ -1,8 +1,8 @@
 package wallet
 
 import (
-	"context"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
@@ -17,37 +17,25 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) GetWalletHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
 	wallet, err := h.service.GetWallet(r.Context(), userID)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "WALLET_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, wallet)
+	platform.WriteOK(w, r, wallet)
 }
 
 func (h *Handlers) GetTransactionsHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -69,7 +57,7 @@ func (h *Handlers) GetTransactionsHandler(w http.ResponseWriter, r *http.Request
 
 	transactions, nextCursor, hasMore, err := h.service.GetTransactions(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "TRANSACTIONS_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -79,7 +67,7 @@ func (h *Handlers) GetTransactionsHandler(w http.ResponseWriter, r *http.Request
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"transactions": transactions,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,
@@ -87,11 +75,6 @@ func (h *Handlers) GetTransactionsHandler(w http.ResponseWriter, r *http.Request
 }
 
 // Cursor encoding/decoding
-type Cursor struct {
-	LastSeenAt time.Time
-	LastTxID   uuid.UUID
-}
-
 func encodeCursor(c Cursor) string {
 	return c.LastSeenAt.Format(time.RFC3339) + "|" + c.LastTxID.String()
 }
@@ -141,5 +124,3 @@ func parseInt(s string) (int, error) {
 	}
 	return result, nil
 }
-
-import "time"

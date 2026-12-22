@@ -1,9 +1,9 @@
 package payments
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
@@ -18,9 +18,9 @@ func NewHandlers(service *Service) *Handlers {
 }
 
 func (h *Handlers) GetPacksHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
+	_, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -28,25 +28,19 @@ func (h *Handlers) GetPacksHandler(w http.ResponseWriter, r *http.Request) {
 
 	packs, err := h.service.GetPacks(r.Context(), platformParam)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "PACKS_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"packs": packs,
 	})
 }
 
 func (h *Handlers) CreatePurchaseHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -58,12 +52,12 @@ func (h *Handlers) CreatePurchaseHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid request body"))
 		return
 	}
 
 	if req.ProductSKU == "" || req.Platform == "" || req.IdempotencyKey == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Product SKU, platform, and idempotency key are required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Product SKU, platform, and idempotency key are required"))
 		return
 	}
 
@@ -75,23 +69,21 @@ func (h *Handlers) CreatePurchaseHandler(w http.ResponseWriter, r *http.Request)
 		IdempotencyKey: req.IdempotencyKey,
 	})
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "PURCHASE_FAILED", err.Error())
+		if platform.IsIdempotencyConflict(err) {
+			platform.WriteError(w, r, platform.ErrConflict)
+			return
+		}
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, purchase)
+	platform.WriteCreated(w, r, purchase)
 }
 
 func (h *Handlers) GetPurchasesHandler(w http.ResponseWriter, r *http.Request) {
-	userIDStr := platform.GetUserID(r)
-	if userIDStr == "" {
-		platform.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Missing user ID")
-		return
-	}
-
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_USER_ID", "Invalid user ID")
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
@@ -113,7 +105,7 @@ func (h *Handlers) GetPurchasesHandler(w http.ResponseWriter, r *http.Request) {
 
 	purchases, nextCursor, hasMore, err := h.service.GetPurchases(r.Context(), userID, cursor, limit)
 	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "PURCHASES_FAILED", err.Error())
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
@@ -123,7 +115,7 @@ func (h *Handlers) GetPurchasesHandler(w http.ResponseWriter, r *http.Request) {
 		nextCursorStr = &encoded
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	platform.WriteOK(w, r, map[string]interface{}{
 		"purchases":    purchases,
 		"next_cursor":  nextCursorStr,
 		"has_more":     hasMore,
@@ -133,35 +125,41 @@ func (h *Handlers) GetPurchasesHandler(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
 
+	// Validate provider
+	validProviders := map[string]bool{
+		"apple": true, "google_play": true, "mpesa": true, "stripe": true,
+	}
+	if !validProviders[provider] {
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid payment provider"))
+		return
+	}
+
 	var req struct {
 		EventID string          `json:"event_id"`
 		Payload json.RawMessage `json:"payload"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid request body"))
 		return
 	}
 
 	if req.EventID == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Event ID is required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Event ID is required"))
 		return
 	}
 
+	// Process webhook - always return 200 to prevent retries for non-retryable errors
 	if err := h.service.HandleWebhook(r.Context(), provider, req.EventID, req.Payload); err != nil {
-		// Log error but return 200 to prevent retries
-		platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "received"})
+		// Log error but return 200 to prevent retries (webhook is stored for manual review)
+		platform.WriteOK(w, r, map[string]string{"status": "received"})
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "processed"})
+	platform.WriteOK(w, r, map[string]string{"status": "processed"})
 }
 
-// Cursor encoding/decoding
-type Cursor struct {
-	LastSeenAt time.Time
-	LastPurchaseID uuid.UUID
-}
+// Cursor encoding/decoding - use the type from payments.go
 
 func encodeCursor(c Cursor) string {
 	return c.LastSeenAt.Format(time.RFC3339) + "|" + c.LastPurchaseID.String()
@@ -212,5 +210,3 @@ func parseInt(s string) (int, error) {
 	}
 	return result, nil
 }
-
-import "time"

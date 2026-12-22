@@ -3,8 +3,10 @@ module github.com/mfalme0/stack-trace-backend/internal/wallet
 go 1.26.0
 
 require (
+	github.com/go-chi/chi/v5 v5.1.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.1
+	github.com/mfalme0/stack-trace-backend/internal/outbox v0.0.0
 	github.com/mfalme0/stack-trace-backend/internal/platform v0.0.0
 )
 
@@ -51,5 +53,7 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/mfalme0/stack-trace-backend/internal/outbox => ../outbox
 
 replace github.com/mfalme0/stack-trace-backend/internal/platform => ../platform

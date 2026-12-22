@@ -1,9 +1,7 @@
 package verification
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -20,15 +18,19 @@ func NewHandlers(service *VerificationService) *Handlers {
 
 // CreateSessionHandler handles POST /v1/verification/sessions
 func (h *Handlers) CreateSessionHandler(w http.ResponseWriter, r *http.Request) {
-	userID := r.Context().Value("user_id").(string)
-
-	result, err := h.service.StartVerification(r.Context(), userID)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "VERIFICATION_FAILED", err.Error())
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, map[string]any{
+	result, err := h.service.StartVerification(r.Context(), userID.String())
+	if err != nil {
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
+		return
+	}
+
+	platform.WriteCreated(w, r, map[string]any{
 		"session_id":     result.SessionID,
 		"provider_url":   result.ProviderURL,
 		"expires_at":     result.ExpiresAt.Format(time.RFC3339),
@@ -37,29 +39,38 @@ func (h *Handlers) CreateSessionHandler(w http.ResponseWriter, r *http.Request) 
 
 // GetStatusHandler handles GET /v1/verification/status
 func (h *Handlers) GetStatusHandler(w http.ResponseWriter, r *http.Request) {
-	userID := r.Context().Value("user_id").(string)
-
-	status, err := h.service.GetVerificationStatus(r.Context(), userID)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "VERIFICATION_STATUS_FAILED", err.Error())
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, status)
+	status, err := h.service.GetVerificationStatus(r.Context(), userID.String())
+	if err != nil {
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
+		return
+	}
+
+	platform.WriteOK(w, r, status)
 }
 
 // RetryHandler handles POST /v1/verification/sessions/{id}/retry
 func (h *Handlers) RetryHandler(w http.ResponseWriter, r *http.Request) {
-	userID := r.Context().Value("user_id").(string)
-	sessionID := r.PathValue("id")
-
-	result, err := h.service.RetryVerification(r.Context(), userID, sessionID)
-	if err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "VERIFICATION_RETRY_FAILED", err.Error())
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]any{
+	sessionID := r.PathValue("id")
+
+	result, err := h.service.RetryVerification(r.Context(), userID.String(), sessionID)
+	if err != nil {
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithError(err))
+		return
+	}
+
+	platform.WriteOK(w, r, map[string]any{
 		"session_id":   result.SessionID,
 		"provider_url": result.ProviderURL,
 		"expires_at":   result.ExpiresAt.Format(time.RFC3339),
@@ -68,28 +79,32 @@ func (h *Handlers) RetryHandler(w http.ResponseWriter, r *http.Request) {
 
 // AppealHandler handles POST /v1/verification/appeals
 func (h *Handlers) AppealHandler(w http.ResponseWriter, r *http.Request) {
-	userID := r.Context().Value("user_id").(string)
+	userID, ok := platform.GetUserID(r.Context())
+	if !ok {
+		platform.WriteError(w, r, platform.ErrUnauthorized)
+		return
+	}
 
 	var req struct {
 		SessionID string `json:"session_id"`
 		Reason    string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Invalid request body"))
 		return
 	}
 
 	if req.SessionID == "" || req.Reason == "" {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Session ID and reason are required")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Session ID and reason are required"))
 		return
 	}
 
-	if err := h.service.SubmitAppeal(r.Context(), userID, req.SessionID, req.Reason); err != nil {
-		platform.WriteError(w, r, http.StatusInternalServerError, "APPEAL_FAILED", err.Error())
+	if err := h.service.SubmitAppeal(r.Context(), userID.String(), req.SessionID, req.Reason); err != nil {
+		platform.WriteError(w, r, platform.ErrInternal.WithError(err))
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusCreated, map[string]string{
+	platform.WriteCreated(w, r, map[string]string{
 		"status": "appeal_submitted",
 	})
 }
@@ -100,20 +115,20 @@ func (h *Handlers) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the provider matches our configured provider
 	if provider != h.service.provider.Name() {
-		platform.WriteError(w, r, http.StatusBadRequest, "INVALID_PROVIDER", "Unknown verification provider")
+		platform.WriteError(w, r, platform.ErrInvalidInput.WithDetail("reason", "Unknown verification provider"))
 		return
 	}
 
 	if err := h.service.HandleWebhook(r.Context(), r); err != nil {
 		// Log error but return 200 to prevent provider retries for invalid signatures
 		// The service logs the error internally
-		platform.WriteJSON(w, http.StatusOK, map[string]string{
+		platform.WriteOK(w, r, map[string]string{
 			"status": "received",
 		})
 		return
 	}
 
-	platform.WriteJSON(w, http.StatusOK, map[string]string{
+	platform.WriteOK(w, r, map[string]string{
 		"status": "processed",
 	})
 }

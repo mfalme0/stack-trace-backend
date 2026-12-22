@@ -2,49 +2,58 @@ package payments
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/mfalme0/stack-trace-backend/internal/outbox"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/mfalme0/stack-trace-backend/internal/wallet"
 )
 
 type Service struct {
 	db         *platform.DB
 	redis      *platform.RedisClient
 	wallet     *wallet.Service
+	outbox     *outbox.Outbox
+	config     *platform.PaymentConfig
+	httpClient *http.Client
 }
 
-func NewService(db *platform.DB, redis *platform.RedisClient, wallet *wallet.Service) *Service {
+func NewService(db *platform.DB, redis *platform.RedisClient, wallet *wallet.Service, outbox *outbox.Outbox, config *platform.PaymentConfig) *Service {
 	return &Service{
-		db:     db,
-		redis:  redis,
-		wallet: wallet,
+		db:         db,
+		redis:      redis,
+		wallet:     wallet,
+		outbox:     outbox,
+		config:     config,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
 type SuperLikePack struct {
-	SKU           string
-	Credits       int
-	PriceMinor    int
-	Currency      string
-	Platform      string
-	DisplayName   string
-	Description   string
+	SKU           string `json:"sku"`
+	Credits       int    `json:"credits"`
+	PriceMinor    int    `json:"price_minor"`
+	Currency      string `json:"currency"`
+	Platform      string `json:"platform"`
+	DisplayName   string `json:"display_name"`
+	Description   string `json:"description"`
 }
 
 type Purchase struct {
-	ID               uuid.UUID
-	UserID           uuid.UUID
-	Provider         string
-	ProviderReference string
-	ProductSKU       string
-	AmountMinor      int
-	Currency         string
-	Status           string
-	CreatedAt        time.Time
-	ConfirmedAt      *time.Time
+	ID               uuid.UUID  `json:"id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	Provider         string     `json:"provider"`
+	ProviderReference string    `json:"provider_reference"`
+	ProductSKU       string     `json:"product_sku"`
+	AmountMinor      int        `json:"amount_minor"`
+	Currency         string     `json:"currency"`
+	Status           string     `json:"status"`
+	CreatedAt        time.Time  `json:"created_at"`
+	ConfirmedAt      *time.Time `json:"confirmed_at,omitempty"`
 }
 
 type CreatePurchaseInput struct {
@@ -56,48 +65,47 @@ type CreatePurchaseInput struct {
 }
 
 type Cursor struct {
-	LastSeenAt time.Time
+	LastSeenAt     time.Time
 	LastPurchaseID uuid.UUID
 }
 
 // GetPacks returns available Super Like packs
-func (s *Service) GetPacks(ctx context.Context, platform string) ([]SuperLikePack, error) {
-	// In production, these would come from database or config
+func (s *Service) GetPacks(ctx context.Context, platformFilter string) ([]SuperLikePack, error) {
+	// Server-defined SKU, credits, price, currency
 	packs := []SuperLikePack{
 		{
 			SKU:         "superlikes_5",
 			Credits:     5,
-			PriceMinor:  49900, // KES 499.00
-			Currency:    "KES",
-			Platform:    platform,
+			PriceMinor:  49900,
+			Currency:    "USD",
+			Platform:    "all",
 			DisplayName: "5 Super Likes",
-			Description: "Send 5 Super Likes to stand out",
+			Description: "Great for getting noticed",
 		},
 		{
 			SKU:         "superlikes_15",
 			Credits:     15,
-			PriceMinor:  129900, // KES 1,299.00
-			Currency:    "KES",
-			Platform:    platform,
+			PriceMinor:  129900,
+			Currency:    "USD",
+			Platform:    "all",
 			DisplayName: "15 Super Likes",
-			Description: "Save 13% - Send 15 Super Likes",
+			Description: "Save 13% - best value",
 		},
 		{
 			SKU:         "superlikes_30",
 			Credits:     30,
-			PriceMinor:  249900, // KES 2,499.00
-			Currency:    "KES",
-			Platform:    platform,
+			PriceMinor:  249900,
+			Currency:    "USD",
+			Platform:    "all",
 			DisplayName: "30 Super Likes",
-			Description: "Best value - Save 17% - Send 30 Super Likes",
+			Description: "Save 17% - maximum impact",
 		},
 	}
 
-	// Filter by platform if specified
-	if platform != "" {
+	if platformFilter != "" {
 		filtered := make([]SuperLikePack, 0)
 		for _, p := range packs {
-			if p.Platform == platform || p.Platform == "all" {
+			if p.Platform == platformFilter || p.Platform == "all" {
 				filtered = append(filtered, p)
 			}
 		}
@@ -137,14 +145,14 @@ func (s *Service) CreatePurchase(ctx context.Context, input CreatePurchaseInput)
 
 	// Create purchase record
 	purchase := &Purchase{
-		UserID:           input.UserID,
-		Provider:         s.getProviderForPlatform(input.Platform),
-		ProviderReference: "", // Will be filled by provider
-		ProductSKU:       selectedPack.SKU,
-		AmountMinor:      selectedPack.PriceMinor,
-		Currency:         selectedPack.Currency,
-		Status:           "pending",
-		CreatedAt:        time.Now(),
+		UserID:             input.UserID,
+		Provider:           s.getProviderForPlatform(input.Platform),
+		ProviderReference:  "",
+		ProductSKU:         selectedPack.SKU,
+		AmountMinor:        selectedPack.PriceMinor,
+		Currency:           selectedPack.Currency,
+		Status:             "pending",
+		CreatedAt:          time.Now(),
 	}
 
 	query := `
@@ -287,7 +295,7 @@ func (s *Service) GetPurchases(ctx context.Context, userID uuid.UUID, cursor *Cu
 		purchases = purchases[:limit]
 		last := purchases[len(purchases)-1]
 		lastCursor = &Cursor{
-			LastSeenAt: last.CreatedAt,
+			LastSeenAt:     last.CreatedAt,
 			LastPurchaseID: last.ID,
 		}
 	}
@@ -394,7 +402,3 @@ func (s *Service) getProviderForPlatform(platform string) string {
 		return "stripe"
 	}
 }
-
-import (
-	"encoding/json"
-)

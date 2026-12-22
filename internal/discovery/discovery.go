@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 )
@@ -51,8 +50,8 @@ type DiscoveryParams struct {
 }
 
 type Cursor struct {
-	LastSeenAt time.Time
-	LastUserID uuid.UUID
+	LastSharedInterests int
+	LastProfileID       uuid.UUID
 }
 
 // GetDiscoveryFeed returns a page of eligible profiles for the user
@@ -85,21 +84,22 @@ func (s *Service) GetDiscoveryFeed(ctx context.Context, userID uuid.UUID, params
 	defer rows.Close()
 
 	var profiles []DiscoveryProfile
-	var lastSeenAt time.Time
-	var lastUserID uuid.UUID
+	var lastSharedInterests int
+	var lastProfileID uuid.UUID
 
 	for rows.Next() {
 		var p DiscoveryProfile
 		var photoObjectKey *string
 		var photoSortOrder *int
 		var distanceBand *string
+		var sharedInterestsCount int
 
 		err := rows.Scan(
 			&p.ID, &p.UserID, &p.DisplayName, &p.Age, &p.Bio, &p.RelationshipIntention,
 			&p.CoarseLocationLabel, &distanceBand,
 			&photoObjectKey, &photoSortOrder,
-			&p.SharedInterestsCount,
-			&lastSeenAt, &lastUserID,
+			&sharedInterestsCount,
+			&lastSharedInterests, &lastProfileID,
 		)
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("scan profile: %w", err)
@@ -116,6 +116,7 @@ func (s *Service) GetDiscoveryFeed(ctx context.Context, userID uuid.UUID, params
 			})
 		}
 
+		p.SharedInterestsCount = sharedInterestsCount
 		profiles = append(profiles, p)
 	}
 
@@ -126,19 +127,21 @@ func (s *Service) GetDiscoveryFeed(ctx context.Context, userID uuid.UUID, params
 	if hasMore && len(profiles) > 0 {
 		last := profiles[len(profiles)-1]
 		nextCursor = &Cursor{
-			LastSeenAt: lastSeenAt,
-			LastUserID: lastUserID,
+			LastSharedInterests: last.SharedInterestsCount,
+			LastProfileID:       last.ID,
 		}
 		// Remove the last item since it's the cursor for next page
 		profiles = profiles[:len(profiles)-1]
 	}
 
-	// Record impressions
+	// Record impressions with feed session
 	if len(profiles) > 0 {
-		if err := s.recordImpressions(ctx, userID, profiles); err != nil {
+		feedSessionID := uuid.New()
+		if err := s.recordImpressions(ctx, userID, profiles, feedSessionID); err != nil {
 			// Log but don't fail
 			fmt.Printf("Failed to record impressions: %v\n", err)
 		}
+		_ = feedSessionID
 	}
 
 	return profiles, nextCursor, hasMore, nil
@@ -170,6 +173,15 @@ func (s *Service) GetProfileDetail(ctx context.Context, viewerID, targetUserID u
 		return nil, err
 	}
 	if status != "verified" {
+		return nil, platform.ErrNotFound
+	}
+
+	// Check if target is suspended
+	accountStatus, err := s.getUserAccountStatus(ctx, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if accountStatus != "active" {
 		return nil, platform.ErrNotFound
 	}
 
@@ -212,7 +224,7 @@ func (s *Service) getDiscoveryPreferences(ctx context.Context, userID uuid.UUID)
 	if err != nil {
 		// Return defaults if not set
 		return &DiscoveryPreferences{
-			MinimumAge: 18, MaximumAge: 100, LocationMode: "approximate",
+			MinimumAge: 18, MaximumAge: 100, MaxDistance: intPtr(50), LocationMode: "approximate",
 		}, nil
 	}
 	return &prefs, nil
@@ -285,6 +297,13 @@ func (s *Service) isBlocked(ctx context.Context, blockerID, blockedID uuid.UUID)
 
 func (s *Service) getUserVerificationStatus(ctx context.Context, userID uuid.UUID) (string, error) {
 	query := `SELECT verification_status FROM users WHERE id = $1`
+	var status string
+	err := s.db.Pool.QueryRow(ctx, query, userID).Scan(&status)
+	return status, err
+}
+
+func (s *Service) getUserAccountStatus(ctx context.Context, userID uuid.UUID) (string, error) {
+	query := `SELECT account_status FROM users WHERE id = $1`
 	var status string
 	err := s.db.Pool.QueryRow(ctx, query, userID).Scan(&status)
 	return status, err
@@ -367,7 +386,6 @@ func (s *Service) getSharedInterestsCount(ctx context.Context, userID1, userID2 
 }
 
 func (s *Service) getCompatibilityNotes(ctx context.Context, userID1, userID2 uuid.UUID) []string {
-	// This is a simplified version - in production, you'd have more sophisticated matching
 	var notes []string
 
 	// Check shared interests
@@ -379,6 +397,10 @@ func (s *Service) getCompatibilityNotes(ctx context.Context, userID1, userID2 uu
 	// Check communication preferences
 	commNotes := s.getCommunicationCompatibility(ctx, userID1, userID2)
 	notes = append(notes, commNotes...)
+
+	// Check relationship intention compatibility
+	intentionNotes := s.getRelationshipIntentionCompatibility(ctx, userID1, userID2)
+	notes = append(notes, intentionNotes...)
 
 	return notes
 }
@@ -414,6 +436,26 @@ func (s *Service) getCommunicationCompatibility(ctx context.Context, userID1, us
 	return notes
 }
 
+func (s *Service) getRelationshipIntentionCompatibility(ctx context.Context, userID1, userID2 uuid.UUID) []string {
+	query := `
+		SELECT p1.relationship_intention, p2.relationship_intention
+		FROM profiles p1
+		JOIN profiles p2 ON TRUE
+		WHERE p1.user_id = $1 AND p2.user_id = $2
+	`
+	var intention1, intention2 *string
+	err := s.db.Pool.QueryRow(ctx, query, userID1, userID2).Scan(&intention1, &intention2)
+	if err != nil {
+		return nil
+	}
+
+	var notes []string
+	if intention1 != nil && intention2 != nil && *intention1 == *intention2 {
+		notes = append(notes, fmt.Sprintf("You both want %s", *intention1))
+	}
+	return notes
+}
+
 func (s *Service) buildDiscoveryQuery(
 	userID uuid.UUID,
 	userProfile *UserProfile,
@@ -432,7 +474,14 @@ func (s *Service) buildDiscoveryQuery(
 	minBirthDate := now.AddDate(-prefs.MaximumAge, 0, 0)
 	maxBirthDate := now.AddDate(-prefs.MinimumAge, 0, 0)
 
+	// Determine max distance in meters
+	maxDistanceMeters := 50000 // default 50km
+	if prefs.MaxDistance != nil {
+		maxDistanceMeters = *prefs.MaxDistance * 1000
+	}
+
 	// Build query with CTEs
+	// Order by shared_interests_count DESC, profile_id for stable pagination
 	query := `
 		WITH eligible_users AS (
 			SELECT u.id, p.id as profile_id, p.user_id, p.display_name,
@@ -457,6 +506,7 @@ func (s *Service) buildDiscoveryQuery(
 			  AND u.account_status = 'active'
 			  AND p.discoverable = true
 			  AND p.date_of_birth BETWEEN $3 AND $4
+			  AND ($5 = 0 OR ST_Distance(p.location, $1::geography) <= $5)
 		),
 		filtered AS (
 			SELECT eu.*, 
@@ -464,17 +514,17 @@ func (s *Service) buildDiscoveryQuery(
 			        JOIN user_interests ui2 ON ui1.interest_id = ui2.interest_id
 			        WHERE ui1.user_id = eu.user_id AND ui2.user_id = $2) as shared_interests_count
 			FROM eligible_users eu
-			WHERE ($5 = 0 OR eu.user_id NOT IN (SELECT unnest($5::uuid[])))
+			WHERE ($6 = 0 OR eu.user_id NOT IN (SELECT unnest($6::uuid[])))
 		)
 		SELECT f.profile_id, f.user_id, f.display_name, f.age, f.bio,
 		       f.relationship_intention, f.coarse_location_label, f.distance_band,
 		       pp.object_key, pp.sort_order,
 		       f.shared_interests_count,
-		       f.profile_id, f.user_id
+		       f.shared_interests_count, f.profile_id
 		FROM filtered f
 		LEFT JOIN profile_photos pp ON pp.profile_id = f.profile_id AND pp.moderation_status = 'approved'
 		ORDER BY f.shared_interests_count DESC, f.profile_id
-		LIMIT $6
+		LIMIT $7
 	`
 
 	args := []interface{}{
@@ -482,24 +532,69 @@ func (s *Service) buildDiscoveryQuery(
 		userID,               // $2 - current user ID
 		minBirthDate,         // $3 - min birth date
 		maxBirthDate,         // $4 - max birth date
-		blockedList,          // $5 - blocked user IDs
-		params.Limit + 1,     // $6 - limit + 1 for pagination
+		maxDistanceMeters,    // $5 - max distance in meters
+		blockedList,          // $6 - blocked user IDs
+		params.Limit + 1,     // $7 - limit + 1 for pagination
 	}
 
 	if params.Cursor != nil {
-		query += " AND (f.shared_interests_count, f.profile_id) < ($7, $8)"
-		args = append(args, params.Cursor.LastSeenAt, params.Cursor.LastUserID)
+		// Add cursor condition before LIMIT
+		query = `
+			WITH eligible_users AS (
+				SELECT u.id, p.id as profile_id, p.user_id, p.display_name,
+				       EXTRACT(YEAR FROM AGE(p.date_of_birth))::int as age,
+				       p.bio, p.relationship_intention, p.coarse_location_label,
+				       p.location,
+				       CASE
+				         WHEN p.location IS NOT NULL AND $1::geography IS NOT NULL THEN
+				           CASE
+				             WHEN ST_Distance(p.location, $1::geography) < 10000 THEN 'nearby'
+				             WHEN ST_Distance(p.location, $1::geography) < 50000 THEN 'same_area'
+				             WHEN ST_Distance(p.location, $1::geography) < 200000 THEN 'nearby_city'
+				             WHEN ST_Distance(p.location, $1::geography) < 500000 THEN 'same_region'
+				             ELSE 'far'
+				           END
+				         ELSE NULL
+				       END as distance_band
+				FROM users u
+				JOIN profiles p ON p.user_id = u.id
+				WHERE u.id != $2
+				  AND u.verification_status = 'verified'
+				  AND u.account_status = 'active'
+				  AND p.discoverable = true
+				  AND p.date_of_birth BETWEEN $3 AND $4
+				  AND ($5 = 0 OR ST_Distance(p.location, $1::geography) <= $5)
+			),
+			filtered AS (
+				SELECT eu.*, 
+				       (SELECT COUNT(*) FROM user_interests ui1
+				        JOIN user_interests ui2 ON ui1.interest_id = ui2.interest_id
+				        WHERE ui1.user_id = eu.user_id AND ui2.user_id = $2) as shared_interests_count
+				FROM eligible_users eu
+				WHERE ($6 = 0 OR eu.user_id NOT IN (SELECT unnest($6::uuid[])))
+			)
+			SELECT f.profile_id, f.user_id, f.display_name, f.age, f.bio,
+			       f.relationship_intention, f.coarse_location_label, f.distance_band,
+			       pp.object_key, pp.sort_order,
+			       f.shared_interests_count,
+			       f.shared_interests_count, f.profile_id
+			FROM filtered f
+			LEFT JOIN profile_photos pp ON pp.profile_id = f.profile_id AND pp.moderation_status = 'approved'
+			WHERE (f.shared_interests_count, f.profile_id) < ($8, $9)
+			ORDER BY f.shared_interests_count DESC, f.profile_id
+			LIMIT $7
+		`
+		args = append(args, params.Cursor.LastSharedInterests, params.Cursor.LastProfileID)
 	}
 
 	return query, args
 }
 
-func (s *Service) recordImpressions(ctx context.Context, viewerID uuid.UUID, profiles []DiscoveryProfile) error {
+func (s *Service) recordImpressions(ctx context.Context, viewerID uuid.UUID, profiles []DiscoveryProfile, feedSessionID uuid.UUID) error {
 	if len(profiles) == 0 {
 		return nil
 	}
 
-	feedSessionID := uuid.New()
 	query := `
 		INSERT INTO discovery_impressions (viewer_user_id, viewed_user_id, feed_session_id)
 		SELECT $1, unnest($2::uuid[]), $3
@@ -535,4 +630,8 @@ func intersect(a, b []string) []string {
 		}
 	}
 	return result
+}
+
+func intPtr(i int) *int {
+	return &i
 }
