@@ -1,0 +1,27 @@
+# Build stage
+FROM golang:1.23-alpine AS builder
+
+RUN apk add --no-cache git make
+
+WORKDIR /app
+
+COPY go.work ./
+COPY internal/platform/go.mod internal/platform/go.sum* ./internal/platform/
+COPY cmd/migrate/go.mod cmd/migrate/go.sum* ./cmd/migrate/
+
+RUN go work sync
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /migrate ./cmd/migrate
+
+# Final stage
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata postgresql-client
+
+WORKDIR /app
+
+COPY --from=builder /migrate .
+
+ENTRYPOINT ["./migrate"]

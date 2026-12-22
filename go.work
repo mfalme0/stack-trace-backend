@@ -1,0 +1,31 @@
+go 1.23
+
+use (
+	./cmd/api
+	./cmd/worker
+	./cmd/migrate
+	./internal/auth
+	./internal/accounts
+	./internal/profiles
+	./internal/media
+	./internal/preferences
+	./internal/interests
+	./internal/compatibility
+	./internal/discovery
+	./internal/likes
+	./internal/matches
+	./internal/messaging
+	./internal/verification
+	./internal/payments
+	./internal/wallet
+	./internal/notifications
+	./internal/moderation
+	./internal/blocks
+	./internal/reports
+	./internal/privacy
+	./internal/consent
+	./internal/admin
+	./internal/audit
+	./internal/outbox
+	./internal/platform
+)

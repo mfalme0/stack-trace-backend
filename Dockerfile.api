@@ -1,0 +1,33 @@
+# Build stage
+FROM golang:1.23-alpine AS builder
+
+RUN apk add --no-cache git make
+
+WORKDIR /app
+
+COPY go.work go.work.sum ./
+COPY internal/platform/go.mod internal/platform/go.sum ./internal/platform/
+COPY internal/auth/go.mod internal/auth/go.sum ./internal/auth/
+COPY internal/accounts/go.mod internal/accounts/go.sum ./internal/accounts/
+COPY internal/outbox/go.mod internal/outbox/go.sum ./internal/outbox/
+COPY cmd/api/go.mod cmd/api/go.sum ./cmd/api/
+
+RUN go work sync
+
+COPY . .
+
+WORKDIR /app/cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /api .
+
+# Runtime stage
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata
+
+WORKDIR /app
+
+COPY --from=builder /api /app/api
+
+EXPOSE 8080
+
+ENTRYPOINT ["/app/api"]
