@@ -2,23 +2,19 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/mfalme0/stack-trace-backend/internal/auth"
-	"github.com/mfalme0/stack-trace-backend/internal/discovery"
-	"github.com/mfalme0/stack-trace-backend/internal/likes"
-	"github.com/mfalme0/stack-trace-backend/internal/matches"
-	"github.com/mfalme0/stack-trace-backend/internal/messaging"
-	"github.com/mfalme0/stack-trace-backend/internal/payments"
+	"github.com/mfalme0/stack-trace-backend/internal/accounts"
+	"github.com/mfalme0/stack-trace-backend/internal/outbox"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
-	"github.com/mfalme0/stack-trace-backend/internal/verification"
-	"github.com/mfalme0/stack-trace-backend/internal/wallet"
+	"github.com/rs/zerolog"
 )
 
 func main() {
@@ -29,85 +25,69 @@ func main() {
 
 	// Setup structured logging
 	logger := platform.NewLogger(cfg.App.LogLevel)
-	slog.SetDefault(logger)
 
-	slog.Info("Starting Stack Trace API",
-		"environment", cfg.App.Environment,
-		"version", "0.1.0",
-	)
+	logger.Info().Str("environment", cfg.App.Environment).Str("version", "0.1.0").Msg("Starting Stack Trace API")
 
 	// Initialize database
 	db, err := platform.NewDB(ctx, cfg.Database)
 	if err != nil {
-		slog.Error("Failed to connect to database", "error", err)
-		os.Exit(1)
+		logger.Fatal().Err(err).Msg("Failed to connect to database")
 	}
 	defer db.Close()
 
-	slog.Info("Database connected")
+	logger.Info().Msg("Database connected")
 
 	// Initialize Redis
 	redisClient := platform.NewRedis(cfg.Redis)
 	defer redisClient.Close()
 
-	slog.Info("Redis connected")
-
-	// Initialize verification provider
-	var provider verification.Provider
-	if cfg.App.Environment == "production" {
-		provider, err = verification.NewProvider(verification.ProviderConfig{
-			Provider:      "smileid",
-			APIKey:        cfg.Verification.SmileIDAPIKey,
-			APISecret:     cfg.Verification.SmileIDAPISecret,
-			WebhookSecret: cfg.Verification.SmileIDWebhookSecret,
-			BaseURL:       cfg.Verification.SmileIDBaseURL,
-			Options: map[string]string{
-				"webhook_base_url": cfg.Verification.WebhookBaseURL,
-			},
-		}, http.DefaultClient)
-		if err != nil {
-			slog.Error("Failed to create verification provider", "error", err)
-			os.Exit(1)
-		}
-	} else {
-		provider, err = verification.NewProvider(verification.ProviderConfig{
-			Provider: "mock",
-			BaseURL:  "http://localhost:8080",
-		}, http.DefaultClient)
-		if err != nil {
-			slog.Error("Failed to create mock verification provider", "error", err)
-			os.Exit(1)
-		}
-	}
+	logger.Info().Msg("Redis connected")
 
 	// Initialize services
+	outboxService := outbox.NewOutbox(db.Pool)
 	authService := auth.NewService(db, redisClient, cfg.Auth)
-	verificationService := verification.NewVerificationService(db, redisClient, provider, nil, cfg)
-	discoveryService := discovery.NewService(db, redisClient)
-	likesService := likes.NewService(db, redisClient)
-	matchesService := matches.NewService(db, redisClient)
-	messagingService := messaging.NewService(db, redisClient)
-	walletService := wallet.NewService(db, redisClient)
-	paymentsService := payments.NewService(db, redisClient, walletService)
+	accountsService := accounts.NewService(db.Pool, outboxService)
 
 	// Initialize handlers
 	authHandlers := auth.NewHandlers(authService)
-	verificationHandlers := verification.NewHandlers(verificationService)
-	discoveryHandlers := discovery.NewHandlers(discoveryService)
-	likesHandlers := likes.NewHandlers(likesService)
-	matchesHandlers := matches.NewHandlers(matchesService)
-	messagingHandlers := messaging.NewHandlers(messagingService)
-	walletHandlers := wallet.NewHandlers(walletService)
-	paymentsHandlers := payments.NewHandlers(paymentsService)
 
 	// Create HTTP router
-	router := setupRouter(
-		db, redisClient, cfg,
-		authHandlers, verificationHandlers,
-		discoveryHandlers, likesHandlers,
-		matchesHandlers, messagingHandlers,
-		walletHandlers, paymentsHandlers,
-	)
+	router := chi.NewRouter()
+
+	// Middleware chain
+	router.Use(middleware.RequestID)
+	router.Use(platform.RequestIDMiddleware)
+	router.Use(platform.LoggingMiddleware(logger))
+	router.Use(middleware.RealIP)
+	router.Use(middleware.Timeout(60 * time.Second))
+
+	// Health check (no auth)
+	router.Get("/healthz", healthHandler(logger, db, redisClient))
+	router.Get("/readyz", readyHandler(logger, db, redisClient))
+
+	// Auth routes
+	router.Route("/v1/auth", func(r chi.Router) {
+		r.Post("/register", authHandlers.RegisterHandler)
+		r.Post("/login", authHandlers.LoginHandler)
+		r.Post("/refresh", authHandlers.RefreshHandler)
+
+		r.Group(func(r chi.Router) {
+			r.Use(auth.AuthMiddleware(authService))
+			r.Post("/logout", authHandlers.LogoutHandler)
+			r.Post("/logout-all", authHandlers.LogoutAllHandler)
+		})
+	})
+
+	// Protected routes (require authentication)
+	router.Group(func(r chi.Router) {
+		r.Use(auth.AuthMiddleware(authService))
+		r.Use(auth.VerifiedOnlyMiddleware(accountsService))
+
+		r.Get("/me", func(w http.ResponseWriter, r *http.Request) {
+			userID, _ := platform.GetUserID(r.Context())
+			platform.WriteOK(w, r, map[string]string{"user_id": userID.String()})
+		})
+	})
 
 	// Create HTTP server
 	server := &http.Server{
@@ -120,10 +100,9 @@ func main() {
 
 	// Start server in goroutine
 	go func() {
-		slog.Info("HTTP server starting", "address", cfg.Server.Address)
+		logger.Info().Str("address", cfg.Server.Address).Msg("Starting HTTP server")
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("HTTP server error", "error", err)
-			os.Exit(1)
+			logger.Fatal().Err(err).Msg("HTTP server error")
 		}
 	}()
 
@@ -132,96 +111,67 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("Shutting down server...")
+	logger.Info().Msg("Shutting down server...")
 
 	// Graceful shutdown
 	shutdownCtx, cancel := context.WithTimeout(ctx, cfg.Server.ShutdownTimeout)
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		slog.Error("Server forced to shutdown", "error", err)
-		os.Exit(1)
+		logger.Fatal().Err(err).Msg("Server forced to shutdown")
 	}
 
-	slog.Info("Server exited")
+	logger.Info().Msg("Server exited")
 }
 
-func setupRouter(
-	db *platform.DB,
-	redisClient *platform.RedisClient,
-	cfg *platform.Config,
-	authHandlers *auth.Handlers,
-	verificationHandlers *verification.Handlers,
-	discoveryHandlers *discovery.Handlers,
-	likesHandlers *likes.Handlers,
-	matchesHandlers *matches.Handlers,
-	messagingHandlers *messaging.Handlers,
-	walletHandlers *wallet.Handlers,
-	paymentsHandlers *payments.Handlers,
-) http.Handler {
-	mux := http.NewServeMux()
+func healthHandler(logger *zerolog.Logger, db *platform.DB, redis *platform.RedisClient) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
 
-	// Middleware chain
-	chain := platform.NewMiddlewareChain(mux)
-	chain.Use(platform.RequestIDMiddleware)
-	chain.Use(platform.LoggingMiddleware(slog.Default()))
-	chain.Use(platform.RateLimitMiddleware(redisClient, 100, time.Minute))
+		checks := map[string]string{
+			"database": "ok",
+			"redis":    "ok",
+		}
 
-	// Health check (no auth)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		platform.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+		if err := db.Pool.Ping(ctx); err != nil {
+			checks["database"] = "failed"
+		}
 
-	// Public auth routes
-	mux.HandleFunc("POST /v1/auth/register", authHandlers.RegisterHandler)
-	mux.HandleFunc("POST /v1/auth/login", authHandlers.LoginHandler)
-	mux.HandleFunc("POST /v1/auth/refresh", authHandlers.RefreshHandler)
-	mux.HandleFunc("POST /v1/auth/email/verify", authHandlers.EmailVerifyHandler)
-	mux.HandleFunc("POST /v1/auth/phone/verify", authHandlers.PhoneVerifyHandler)
-	mux.HandleFunc("POST /v1/auth/recovery", authHandlers.RecoveryHandler)
+		if err := redis.Ping(ctx); err != nil {
+			checks["redis"] = "failed"
+		}
 
-	// Protected routes (require authentication)
-	authMiddleware := platform.AuthMiddleware(cfg.Auth)
-	protected := http.NewServeMux()
-	protected.HandleFunc("POST /v1/auth/logout", authHandlers.LogoutHandler)
-	protected.HandleFunc("POST /v1/auth/logout-all", authHandlers.LogoutAllHandler)
-	protected.HandleFunc("GET /v1/me", authHandlers.MeHandler)
-	protected.HandleFunc("PATCH /v1/me", authHandlers.UpdateMeHandler)
+		status := "healthy"
+		for _, v := range checks {
+			if v != "ok" {
+				status = "unhealthy"
+				break
+			}
+		}
 
-	// Verification routes (require authentication)
-	protected.HandleFunc("POST /v1/verification/sessions", verificationHandlers.CreateSessionHandler)
-	protected.HandleFunc("GET /v1/verification/status", verificationHandlers.GetStatusHandler)
-	protected.HandleFunc("POST /v1/verification/sessions/{id}/retry", verificationHandlers.RetryHandler)
-	protected.HandleFunc("POST /v1/verification/appeals", verificationHandlers.AppealHandler)
+		resp := platform.NewHealthResponse("0.1.0", checks)
+		if status == "unhealthy" {
+			platform.WriteJSON(w, http.StatusServiceUnavailable, resp)
+		} else {
+			platform.WriteOK(w, r, resp)
+		}
+	}
+}
 
-	// Verified-only routes (require authentication + verification)
-	verifiedMiddleware := platform.VerifiedMiddleware(db)
+func readyHandler(logger *zerolog.Logger, db *platform.DB, redis *platform.RedisClient) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
 
-	// Register module routes
-	discovery.RegisterRoutes(mux, discoveryService, authMiddleware, verifiedMiddleware)
-	likes.RegisterRoutes(mux, likesService, authMiddleware, verifiedMiddleware)
-	matches.RegisterRoutes(mux, matchesService, authMiddleware, verifiedMiddleware)
-	messaging.RegisterRoutes(mux, messagingService, authMiddleware, verifiedMiddleware)
-	wallet.RegisterRoutes(mux, walletService, authMiddleware, verifiedMiddleware)
-	payments.RegisterRoutes(mux, paymentsService, authMiddleware, verifiedMiddleware)
+		if err := db.Pool.Ping(ctx); err != nil {
+			platform.WriteError(w, r, platform.ErrInternal.WithDetail("reason", "database not ready"))
+			return
+		}
 
-	// Webhook routes (no auth, provider signature verification)
-	mux.HandleFunc("POST /v1/webhooks/verification/{provider}", verificationHandlers.WebhookHandler)
-	mux.HandleFunc("POST /v1/webhooks/payments/{provider}", paymentsHandlers.WebhookHandler)
+		if err := redis.Ping(ctx); err != nil {
+			platform.WriteError(w, r, platform.ErrInternal.WithDetail("reason", "redis not ready"))
+			return
+		}
 
-	// Mount middleware chains
-	mux.Handle("/v1/auth/", chain.Use(authMiddleware).Handler())
-	mux.Handle("/v1/me", chain.Use(authMiddleware).Handler())
-	mux.Handle("/v1/verification/", chain.Use(authMiddleware).Handler())
-	mux.Handle("/v1/discovery/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/likes/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/matches/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/conversations/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/wallet/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/superlikes/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/purchases/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/users/", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-	mux.Handle("/v1/reports", chain.Use(authMiddleware).Use(verifiedMiddleware).Handler())
-
-	return chain.Handler()
+		platform.WriteOK(w, r, map[string]string{"status": "ready"})
+	}
 }

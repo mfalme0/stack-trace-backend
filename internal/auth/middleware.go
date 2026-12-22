@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/mfalme0/stack-trace-backend/internal/accounts"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
 )
@@ -33,19 +35,42 @@ func AuthMiddleware(authService *Service) func(http.Handler) http.Handler {
 				return
 			}
 
-			session, err := authService.GetSession(ctx, claims.SessionID)
+			// Extract user ID and session ID from claims
+			userIDStr, ok := claims["sub"].(string)
+			if !ok {
+				platform.WriteError(w, r, platform.ErrUnauthorized.WithDetail("reason", "invalid token claims"))
+				return
+			}
+			userID, err := uuid.Parse(userIDStr)
+			if err != nil {
+				platform.WriteError(w, r, platform.ErrUnauthorized.WithDetail("reason", "invalid user ID in token"))
+				return
+			}
+
+			sessionIDStr, ok := claims["sid"].(string)
+			if !ok {
+				platform.WriteError(w, r, platform.ErrUnauthorized.WithDetail("reason", "missing session ID in token"))
+				return
+			}
+			sessionID, err := uuid.Parse(sessionIDStr)
+			if err != nil {
+				platform.WriteError(w, r, platform.ErrUnauthorized.WithDetail("reason", "invalid session ID in token"))
+				return
+			}
+
+			session, err := authService.GetSession(ctx, sessionID)
 			if err != nil {
 				platform.WriteError(w, r, err)
 				return
 			}
 
-			if !session.IsValid() {
+			if session.RevokedAt != nil || time.Now().After(session.ExpiresAt) {
 				platform.WriteError(w, r, platform.ErrUnauthorized.WithDetail("reason", "session expired or revoked"))
 				return
 			}
 
-			ctx = platform.SetUserContext(ctx, claims.UserID)
-			ctx = platform.SetSessionContext(ctx, claims.SessionID)
+			ctx = platform.SetUserContext(ctx, userID)
+			ctx = platform.SetSessionContext(ctx, sessionID)
 
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -99,14 +124,36 @@ func OptionalAuthMiddleware(authService *Service) func(http.Handler) http.Handle
 				return
 			}
 
-			session, err := authService.GetSession(ctx, claims.SessionID)
-			if err != nil || !session.IsValid() {
+			userIDStr, ok := claims["sub"].(string)
+			if !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			userID, err := uuid.Parse(userIDStr)
+			if err != nil {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			ctx = platform.SetUserContext(ctx, claims.UserID)
-			ctx = platform.SetSessionContext(ctx, claims.SessionID)
+			sessionIDStr, ok := claims["sid"].(string)
+			if !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			sessionID, err := uuid.Parse(sessionIDStr)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			session, err := authService.GetSession(ctx, sessionID)
+			if err != nil || session.RevokedAt != nil || time.Now().After(session.ExpiresAt) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			ctx = platform.SetUserContext(ctx, userID)
+			ctx = platform.SetSessionContext(ctx, sessionID)
 
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

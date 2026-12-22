@@ -16,6 +16,7 @@ type contextKey string
 const (
 	RequestIDKey     contextKey = "request_id"
 	UserIDKey        contextKey = "user_id"
+	SessionIDKey     contextKey = "session_id"
 	VerifiedKey      contextKey = "verified"
 )
 
@@ -189,25 +190,42 @@ func (rw *responseWriter) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
-// GetUserID extracts user ID from request context
-func GetUserID(r *http.Request) string {
-	if v := r.Context().Value(UserIDKey); v != nil {
-		return v.(string)
+// GetUserID extracts user ID from context
+func GetUserID(ctx context.Context) (uuid.UUID, bool) {
+	if v := ctx.Value(UserIDKey); v != nil {
+		if uid, ok := v.(uuid.UUID); ok {
+			return uid, true
+		}
+		if uidStr, ok := v.(string); ok {
+			if uid, err := uuid.Parse(uidStr); err == nil {
+				return uid, true
+			}
+		}
 	}
-	return ""
+	return uuid.Nil, false
 }
 
 // IsVerified checks if user is verified
-func IsVerified(r *http.Request) bool {
-	if v := r.Context().Value(VerifiedKey); v != nil {
+func IsVerified(ctx context.Context) bool {
+	if v := ctx.Value(VerifiedKey); v != nil {
 		return v.(bool)
 	}
 	return false
 }
 
-// GetRequestID extracts request ID from request context
-func GetRequestID(r *http.Request) string {
-	if v := r.Context().Value(RequestIDKey); v != nil {
+// SetUserContext sets user ID in context
+func SetUserContext(ctx context.Context, userID uuid.UUID) context.Context {
+	return context.WithValue(ctx, UserIDKey, userID)
+}
+
+// SetSessionContext sets session ID in context
+func SetSessionContext(ctx context.Context, sessionID uuid.UUID) context.Context {
+	return context.WithValue(ctx, SessionIDKey, sessionID)
+}
+
+// GetRequestID extracts request ID from context
+func GetRequestID(ctx context.Context) string {
+	if v := ctx.Value(RequestIDKey); v != nil {
 		return v.(string)
 	}
 	return ""

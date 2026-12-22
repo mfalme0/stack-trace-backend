@@ -26,6 +26,10 @@ var (
 	ErrPaymentFailed        = NewAppError("PAYMENT_FAILED", "Payment failed", http.StatusBadRequest, errors.New("payment failed"))
 	ErrIdempotencyConflict  = NewAppError("IDEMPOTENCY_CONFLICT", "Idempotency conflict", http.StatusConflict, errors.New("idempotency conflict"))
 	ErrValidation           = NewAppError("VALIDATION_ERROR", "Validation error", http.StatusBadRequest, errors.New("validation error"))
+	ErrAccountSuspended     = NewAppError("ACCOUNT_SUSPENDED", "Account suspended", http.StatusForbidden, errors.New("account suspended"))
+	ErrAccountDeleted       = NewAppError("ACCOUNT_DELETED", "Account deleted", http.StatusForbidden, errors.New("account deleted"))
+	ErrAccountPaused        = NewAppError("ACCOUNT_PAUSED", "Account paused", http.StatusForbidden, errors.New("account paused"))
+	ErrConflict             = NewAppError("CONFLICT", "Conflict", http.StatusConflict, errors.New("conflict"))
 )
 
 type AppError struct {

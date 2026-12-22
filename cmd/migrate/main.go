@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"os"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
-	_ "github.com/pressly/goose/v3/postgres"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func main() {
@@ -28,16 +28,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, *dsn)
+	// Convert pgx DSN to stdlib DSN
+	stdlibDSN := *dsn
+	// pgxpool uses the same DSN format as pgx stdlib
+
+	db, err := sql.Open("pgx", stdlibDSN)
 	if err != nil {
+		fmt.Printf("Failed to open database: %v\n", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	if err := db.PingContext(ctx); err != nil {
 		fmt.Printf("Failed to connect to database: %v\n", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
-
-	db := pool.Acquire(ctx)
-	defer db.Release()
 
 	goose.SetBaseFS(nil)
 
@@ -48,19 +54,19 @@ func main() {
 
 	switch *command {
 	case "up":
-		if err := goose.Up(db.Conn(), *dir); err != nil {
+		if err := goose.Up(db, *dir); err != nil {
 			fmt.Printf("Migration up failed: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("Migrations applied successfully")
 	case "down":
-		if err := goose.Down(db.Conn(), *dir); err != nil {
+		if err := goose.Down(db, *dir); err != nil {
 			fmt.Printf("Migration down failed: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("Migration rolled back successfully")
 	case "status":
-		if err := goose.Status(db.Conn(), *dir); err != nil {
+		if err := goose.Status(db, *dir); err != nil {
 			fmt.Printf("Migration status failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -69,7 +75,7 @@ func main() {
 			fmt.Println("Migration name is required for create command")
 			os.Exit(1)
 		}
-		if err := goose.Create(db.Conn(), *dir, *name, "sql"); err != nil {
+		if err := goose.Create(db, *dir, *name, "sql"); err != nil {
 			fmt.Printf("Migration create failed: %v\n", err)
 			os.Exit(1)
 		}

@@ -7,10 +7,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/mfalme0/stack-trace-backend/internal/auth"
 	"github.com/mfalme0/stack-trace-backend/internal/outbox"
 	"github.com/mfalme0/stack-trace-backend/internal/platform"
+	"github.com/rs/zerolog"
 )
 
 const version = "0.1.0"
@@ -39,7 +38,6 @@ func main() {
 	logger.Info().Msg("Redis connected")
 
 	outbox := outbox.NewOutbox(db.Pool)
-	authService := auth.NewService(db.Pool, redis, outbox, cfg)
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -67,7 +65,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				cleanupExpiredSessions(ctx, authService, logger)
+				cleanupExpiredSessions(ctx, db, logger)
 			}
 		}
 	}()
@@ -108,9 +106,9 @@ func handleVerificationFailed(ctx context.Context, event outbox.Event) error {
 	return nil
 }
 
-func cleanupExpiredSessions(ctx context.Context, authService *auth.Service, logger *platform.Logger) {
+func cleanupExpiredSessions(ctx context.Context, db *platform.DB, logger *zerolog.Logger) {
 	query := `DELETE FROM user_sessions WHERE expires_at < NOW() AND revoked_at IS NOT NULL`
-	_, err := authService.Pool.Exec(ctx, query)
+	_, err := db.Pool.Exec(ctx, query)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to cleanup expired sessions")
 	}
